@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261226b" />
+  <link rel="stylesheet" href="/styles.css?v=20261226c" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -151,6 +151,7 @@
         <button class="mdl-btn" data-model="supertrend" type="button" title="Supertrend + EMA(200) + ADX(14) Trend Following (Net PF 1.70–1.99)">ST+EMA200<span class="mdl-auto-dot hidden" data-mdl-dot="supertrend"></span></button>
         <button class="mdl-btn" data-model="avwap" type="button" title="Anchored VWAP Reclaim + EMA(200) + Volume (1h Net PF 1.69, Sharpe +2.26)">AVWAP<span class="mdl-auto-dot hidden" data-mdl-dot="avwap"></span></button>
       </div>
+      <button class="strat-notes-btn" id="btnOpenStrategyNotes" type="button" title="Open Strategy Product Notes (Rules, Parameters, Backtest Reality &amp; Best Timeframes)">📘 NOTES</button>
     </div>
     <span class="scan-meta subbar-meta" id="scanMeta">READY</span>
   </section>
@@ -1695,6 +1696,28 @@
     </div>
   </div>
 
+  <!-- MODAL: STRATEGY PRODUCT NOTES -->
+  <div class="bb-modal-backdrop hidden" id="modalStrategyNotes">
+    <div class="bb-modal bb-modal-notes">
+      <div class="modal-hdr">
+        <span>📘 STRATEGY PRODUCT NOTES // RULES, PARAMETERS &amp; BACKTEST GUIDE</span>
+        <button class="modal-close" data-close="modalStrategyNotes" type="button">✕</button>
+      </div>
+      <div class="strat-notes-tabs" id="stratNotesTabs" role="tablist">
+        <button class="strat-note-tab active" data-note-tab="sfc3" type="button" role="tab">SFC 3 BASE</button>
+        <button class="strat-note-tab" data-note-tab="breakout" type="button" role="tab">N-BAR BRK</button>
+        <button class="strat-note-tab" data-note-tab="supertrend" type="button" role="tab">ST+EMA200</button>
+        <button class="strat-note-tab" data-note-tab="avwap" type="button" role="tab">AVWAP</button>
+        <button class="strat-note-tab" data-note-tab="fno" type="button" role="tab">F4 FnO</button>
+      </div>
+      <div class="modal-body strat-notes-body" id="stratNotesBody"></div>
+      <div class="modal-ftr">
+        <button class="bb-go-btn" id="btnNotesActivateModel" type="button">SWITCH TO THIS STRATEGY</button>
+        <button class="mini-btn" data-close="modalStrategyNotes" type="button">CLOSE</button>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: LIVE ORDER CONFIRMATION GUARD -->
   <div class="bb-modal-backdrop hidden" id="modalConfirmOrder">
     <div class="bb-modal">
@@ -2480,7 +2503,7 @@
     </div>
   </div>
 
-  <script src="/chart.js?v=20261226b"></script>
-  <script src="/app.js?v=20261226b"></script>
+  <script src="/chart.js?v=20261226c"></script>
+  <script src="/app.js?v=20261226c"></script>
 </body>
 </html>

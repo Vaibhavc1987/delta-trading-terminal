@@ -3672,6 +3672,32 @@
       hydrateAlgoStatusFromServer(false);
       openModal("modalAlgo");
     });
+    document.getElementById("btnOpenStrategyNotes")?.addEventListener("click", () => {
+      openStrategyNotesModal(state.activeView === "options" ? "fno" : state.model);
+    });
+    document.getElementById("stratNotesTabs")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-note-tab]");
+      if (!btn) return;
+      renderStrategyNotesTab(btn.dataset.noteTab);
+    });
+    document.getElementById("btnNotesActivateModel")?.addEventListener("click", () => {
+      const tab = currentStrategyNoteTab;
+      closeModal("modalStrategyNotes");
+      if (tab === "fno") {
+        setActiveView("options");
+      } else if (ALL_MODELS.includes(tab)) {
+        setActiveView("futures");
+        setActiveModel(tab, true);
+      }
+    });
+    document.getElementById("modalStrategyNotes")?.addEventListener("click", (e) => {
+      if (e.target.id === "modalStrategyNotes") closeModal("modalStrategyNotes");
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !document.getElementById("modalStrategyNotes")?.classList.contains("hidden")) {
+        closeModal("modalStrategyNotes");
+      }
+    });
     document.getElementById("btnViewFutures")?.addEventListener("click", () => {
       setActiveView("futures", true);
     });
@@ -5121,6 +5147,243 @@
     syncSupertrendControlsFromState();
     applyAvwapConfigChange(true);
     syncMaIndicatorsToCharts();
+  }
+
+  let currentStrategyNoteTab = "sfc3";
+
+  const STRATEGY_PRODUCT_NOTES = {
+    sfc3: {
+      title: "SFC 3 BASE — 3-Candle Base + C4 Open Reversal",
+      subtitle: "Price-action reversal setup built around a 3-candle impulse-pullback-retrace sequence confirmed against the prior bar (C0), entering at the open of Candle 4.",
+      badges: [
+        { cls: "info", text: "TYPE: Mean-Reversion / Pullback" },
+        { cls: "danger", text: "TAKER AUDIT: NEGATIVE (5m–4h)" },
+        { cls: "warn", text: "BEST USE: Maker Limits / Discretionary" },
+      ],
+      longRules: [
+        "C0 & C1 close bullish (C1.close > C1.open).",
+        "C2 pulls back below C1 (C1.close > C2.close).",
+        "C3 retraces deeper below C2.open (still holding C2.low).",
+        "<strong>Entry:</strong> C4 open (immediate or C4 direction filter in F3 ALGO).",
+        "<strong>Stop Loss:</strong> Exact C2.low (plus optional SL buffer %).",
+        "<strong>Targets:</strong> T1 = Entry + Risk × R:R, T2 = Entry + Risk × R:R T2.",
+      ],
+      shortRules: [
+        "Exact reverse of Long rules.",
+        "C0 & C1 close bearish; C2 bounces above C1 (C1.close < C2.close).",
+        "C3 closes above C2.open while holding below C2.high.",
+        "<strong>Entry:</strong> C4 open · <strong>SL:</strong> Exact C2.high.",
+        "<strong>Targets:</strong> T1 = Entry − Risk × R:R, T2 = Entry − Risk × R:R T2.",
+      ],
+      params: [
+        ["R:R T1 / T2", "2.0 / 3.0", "Risk-to-reward multiples from Entry-to-C2 stop distance."],
+        ["SL Buffer %", "0.0%", "Optional wick cushion beyond exact C2 low/high."],
+        ["Strict Gap", "OFF", "Stricter separation filter between base candles."],
+        ["Max Hold Bars", "48", "Bars before unresolved setup times out."],
+        ["F3 Entry Timing", "C4 Open", "Enter immediately on C4 open or wait for C4 direction."],
+      ],
+      calloutCls: "danger",
+      callout: "<strong>Delta India Fee Reality (21,600 candles @ 0.138% RT taker+GST+slip):</strong> Median 5m stop distance is only <strong>0.087%</strong> — taker fees consume <strong>120% of 1R on 5m</strong> and <strong>78% of 1R on 15m</strong>. Net returns were negative on every timeframe (5m −76.9%, 15m −71.2%, 1h −76.2%, 4h −123.6%). Avoid automated taker market orders on SFC 3 Base; prefer <strong>ST+EMA200</strong> or <strong>AVWAP</strong> on 1h/4h.",
+      ctaLabel: "SWITCH TO SFC 3 BASE",
+    },
+    breakout: {
+      title: "N-BAR BRK — Flexible N-Candle Range Breakout",
+      subtitle: "Consolidation box breakout engine tracking the highest high and lowest low of the prior N consecutive candles (default N=3 or N=5), with a built-in same-direction formation filter.",
+      badges: [
+        { cls: "info", text: "TYPE: Range Breakout" },
+        { cls: "ok", text: "OPTIMAL: N=5 on 4h (+159.8%, PF 1.41)" },
+        { cls: "warn", text: "AVOID: 5m / 15m (Fee Drag)" },
+      ],
+      longRules: [
+        "Box formed by prior N closed candles: Range High = max(H), Range Low = min(L).",
+        "<strong>Direction Filter:</strong> Blocked if ALL N formation bars closed bullish (close > open) — requires at least one pullback/doji bar.",
+        "<strong>Entry:</strong> Candle N+1 breaks above Range High (or opens above).",
+        "<strong>Stop Loss:</strong> Range Low (opposite box edge + optional buffer %).",
+        "<strong>Targets:</strong> T1 / T2 computed strictly from Risk × R:R.",
+      ],
+      shortRules: [
+        "Exact reverse of Long rules on the same N-bar box.",
+        "<strong>Direction Filter:</strong> Blocked if ALL N formation bars closed bearish (close < open).",
+        "<strong>Entry:</strong> Candle N+1 breaks below Range Low (or opens below).",
+        "<strong>Stop Loss:</strong> Range High (opposite box edge + optional buffer %).",
+        "<strong>Targets:</strong> T1 / T2 computed strictly from Risk × R:R.",
+      ],
+      params: [
+        ["Candles (N)", "3 (use 5 for 4h)", "Lookback box length (2–50). N=5 filters intrabar noise."],
+        ["R:R T1 / T2", "2.0 / 3.0", "Target multiples from Entry-to-box-edge risk."],
+        ["SL Buffer %", "0.0%", "Optional cushion beyond opposite box edge."],
+        ["Max Hold Bars", "48", "Timeout window after breakout candle."],
+      ],
+      calloutCls: "warn",
+      callout: "<strong>Backtest Reality (Net of 0.138% RT):</strong> On <strong>5m/15m</strong>, taker fees flip breakouts negative (BRK3 15m −50.8%, BRK5 15m −31.0%). Only <strong>N=5 on 4h</strong> survives cleanly across all 3 assets: <strong>BTC +54.5% (PF 1.50)</strong>, <strong>ETH +40.9% (PF 1.32)</strong>, <strong>SOL +64.4% (PF 1.43)</strong> — avg SL 4.07%, so fees are just 3.4% of 1R.",
+      ctaLabel: "SWITCH TO N-BAR BRK",
+    },
+    supertrend: {
+      title: "ST+EMA200 — Supertrend + EMA(200) + ADX(14)",
+      subtitle: "Empirically #1 overall trend-following engine net of Delta India taker fees + 18% GST. Combines volatility-scaled Supertrend flips with a macro EMA(200) regime gate, ADX chop filter, and fee-drag gate.",
+      badges: [
+        { cls: "ok", text: "RANK #1 ALL-AROUND" },
+        { cls: "ok", text: "1h PF 1.53–1.70 · 4h PF 1.79–1.99" },
+        { cls: "info", text: "PROFITABLE 3/3 ASSETS (1h & 4h)" },
+      ],
+      longRules: [
+        "Closed bar <em>i</em>: Supertrend(10, 3.0) flips bearish (−1) → bullish (+1).",
+        "<strong>Macro Filter:</strong> Close[i] > EMA(200)[i] (eliminates counter-trend whipsaws).",
+        "<strong>Chop Filter:</strong> Wilder ADX(14)[i] ≥ 20 (or 15 on 4h swing).",
+        "<strong>Fee Gate:</strong> Rejects signal if Risk % &lt; 0.50% (≥3.6× Delta 0.138% RT).",
+        "<strong>Entry:</strong> Causal next-bar open O[i+1] · <strong>Init SL:</strong> Supertrend band (fallback 2×ATR).",
+        "<strong>Exit:</strong> Dynamic prior-bar Supertrend trail + opposite flip exit (default) or Fixed R:R.",
+      ],
+      shortRules: [
+        "Closed bar <em>i</em>: Supertrend(10, 3.0) flips bullish (+1) → bearish (−1).",
+        "<strong>Macro Filter:</strong> Close[i] &lt; EMA(200)[i].",
+        "<strong>Chop Filter:</strong> Wilder ADX(14)[i] ≥ 20 · <strong>Fee Gate:</strong> Risk % ≥ 0.50%.",
+        "<strong>Entry:</strong> Causal next-bar open O[i+1] · <strong>Init SL:</strong> Supertrend band.",
+        "<strong>Exit:</strong> Trailing stop ratchets down only via prior bar ST[k−1], or fixed R:R.",
+      ],
+      params: [
+        ["ATR / Mult", "10 / 3.0", "Wilder ATR period and Supertrend band multiplier."],
+        ["EMA Period", "200", "Critical macro trend filter — removing it collapses PF to <1.0."],
+        ["ADX Min", "20 (0 = Off)", "Skips sideways chop; use 15 on 4h for more swing trades."],
+        ["Min Risk %", "0.50%", "Hard fee-drag guard against micro-stop trades."],
+        ["Exit Mode", "TRAIL / R:R", "Trail rides trend fat tails; Fixed R:R exits at T1/T2."],
+        ["R:R T1 / T2", "2.0 / 3.5", "Reference / partial target levels."],
+      ],
+      calloutCls: "ok",
+      callout: "<strong>Why It Wins Net of Fees:</strong> Avg SL is <strong>1.9%–5.7%</strong> (fees only <strong>2%–7% of 1R</strong>) vs 0.18%–0.65% on SFC3. Real Delta India gap-safe smoke test: <strong>1h</strong> N=39, PF_N <strong>1.53</strong> (+19.5%, 3/3 assets+) · <strong>4h</strong> N=29, PF_N <strong>1.79</strong> (+51.0%, BTC 2.62, ETH 1.66, SOL 1.40). Recommended leverage: <strong>5x–20x</strong>.",
+      ctaLabel: "SWITCH TO ST+EMA200",
+    },
+    avwap: {
+      title: "AVWAP — Anchored VWAP Reclaim + EMA(200) + Volume",
+      subtitle: "Companion #2 momentum-reclaim engine with the highest 1h Sharpe (+2.26) in head-to-head causal testing. Uses UTC session-anchored VWAP resets, macro EMA(200) alignment, and volume confirmation.",
+      badges: [
+        { cls: "ok", text: "RANK #2 · BEST 1h SHARPE (+2.26)" },
+        { cls: "ok", text: "1h CACHE: BTC 2.38 · ETH 4.60 · SOL 1.31" },
+        { cls: "info", text: "HIGHER FREQUENCY THAN ST" },
+      ],
+      longRules: [
+        "Session-anchored VWAP resets at UTC 00:00 (Daily ≤2h) or UTC Monday (Weekly ≥4h).",
+        "Closed bar <em>i</em> reclaims above AVWAP: C[i−1] ≤ VWAP[i−1] and C[i] &gt; VWAP[i].",
+        "<strong>Macro Filter:</strong> C[i] &gt; EMA(200)[i].",
+        "<strong>Volume Filter:</strong> Volume[i] ≥ 1.0 × SMA(Volume, 20).",
+        "<strong>Entry:</strong> Next-bar open O[i+1] · <strong>SL:</strong> Entry − 1.8 × ATR(14) (min 0.50% fee gate).",
+        "<strong>Targets:</strong> Fixed R:R T1 (1:2) / T2 (1:3) with worst-case SL-before-TP check.",
+      ],
+      shortRules: [
+        "Closed bar <em>i</em> breaks below AVWAP: C[i−1] ≥ VWAP[i−1] and C[i] &lt; VWAP[i].",
+        "<strong>Macro Filter:</strong> C[i] &lt; EMA(200)[i].",
+        "<strong>Volume Filter:</strong> Volume[i] ≥ 1.0 × SMA(Volume, 20).",
+        "<strong>Entry:</strong> Next-bar open O[i+1] · <strong>SL:</strong> Entry + 1.8 × ATR(14).",
+        "<strong>Targets:</strong> Fixed R:R T1 (1:2) / T2 (1:3).",
+      ],
+      params: [
+        ["Anchor Mode", "AUTO", "Daily UTC for ≤2h charts, Weekly UTC for ≥4h (or force Daily/Weekly)."],
+        ["EMA Period", "200", "Macro trend filter keeping reclaims aligned with dominant flow."],
+        ["ATR / SL×ATR", "14 / 1.8", "Volatility-scaled stop distance resilient to intraday wicks."],
+        ["Vol Mult", "1.0× SMA20", "Key ablation filter — disabling it drops 1h PF from 1.69 → 1.11."],
+        ["Min Risk %", "0.50%", "Protects against low-volatility fee-drag trades."],
+        ["R:R T1 / T2", "2.0 / 3.0", "Stable profit plateau across 1.5–2.5R × 1.5–2.0 ATR."],
+      ],
+      calloutCls: "ok",
+      callout: "<strong>Real Delta India 1h Results (Net 0.138% RT):</strong> BTCUSD N=29 WR 51.7% PF <strong>2.38</strong> (+31.7%) · ETHUSD N=28 WR 57.1% PF <strong>4.60</strong> (+66.6%) · SOLUSD N=27 WR 40.7% PF <strong>1.31</strong> (+10.2%). Ideal pair alongside ST+EMA200 on <strong>1h</strong> (keep separate symbols or use Cross-Strategy Lock).",
+      ctaLabel: "SWITCH TO AVWAP",
+    },
+    fno: {
+      title: "F4 FnO — Options Spread, Single-Leg & Perpetual Ladder Engine",
+      subtitle: "Strategy-level execution manager for 2-leg Straddles/Strangles, 1-leg Call/Put options, and Perpetual Futures — with ladder tranches (Avail/N → Avail/1), combined-spread TP/SL/TSL, Daily Max SLs, Cross-Lock, and P0 Risk Guards.",
+      badges: [
+        { cls: "ok", text: "2–7DTE WEEKLY: +$6.34 (PF 1.67)" },
+        { cls: "danger", text: "0DTE/1DTE: −$38.96 (AVOID)" },
+        { cls: "warn", text: "CHECK FEE BREAKEVEN ROE%" },
+      ],
+      longRules: [
+        "<strong>Tranche Allocation:</strong> T1 = Avail/N → T2 = Avail/(N−1) → final = Avail/1 (falls back to total avail if Avail/k &lt; 1 lot).",
+        "<strong>TP Active Anytime:</strong> Books combined profit immediately even on Tranche 1.",
+        "<strong>SL Lock + Emergency Kill-Switch:</strong> Regular SL unlocks once all tranches fill (or funds exhaust / 0DTE cutoff hit). <strong>EMERG SL %</strong> stays active even while incomplete.",
+        "<strong>Trailing Profit SL (TSL):</strong> Phase 1 trails regular SL up from +0% toward Start+%. Phase 2 locks profit ≥ 0% (net of fees when FEE-ADJ is ON).",
+      ],
+      shortRules: [
+        "<strong>P0 Risk Guards (Global):</strong> <em>FEE-ADJ PnL/TSL</em> deducts RT taker+18% GST from live PnL &amp; TSL floor; <em>SHORT MARGIN ROE</em> uses posted margin instead of raw premium.",
+        "<strong>0DTE Cutoff (120m):</strong> Blocks new T1, laddering into gamma spikes, and auto re-entry within 2 hours of expiry.",
+        "<strong>Cross-Strategy Lock:</strong> Prevents F4 FnO Futures from colliding with F3 ALGO or existing open positions on the same symbol.",
+        "<strong>BTC Session Guard:</strong> Tracks SLs across 5:30 PM–5:30 PM IST (only net-loss exits count) and can auto-resume fresh at 5:31 PM IST.",
+      ],
+      params: [
+        ["Fee Breakeven ROE", "0.118% × Lev", "50x = 5.9% · 100x = 11.8% · 150x = 17.7% · 200x = 23.6%."],
+        ["EMERG SL %", "60% (0 = Off)", "Hard max-loss stop active even before all tranches fill (no auto-reenter)."],
+        ["0DTE CUT (m)", "120 min", "Prevents entering or laddering in extreme final-2h expiry gamma."],
+        ["TSL Drop %", "&gt; Fee Breakeven", "Never set drop % below fee breakeven ROE (live amber warning alerts you)."],
+        ["Auto Re-Enter", "ON / OFF", "Rolls into fresh contracts at prevailing spot on TP/SL/TSL (never Manual Force Exit)."],
+      ],
+      calloutCls: "danger",
+      callout: "<strong>Live Forensic Audit Lessons (740 fills):</strong> <strong>98.5% taker market orders</strong> burned <strong>$69.97 (59.8% of capital)</strong>. At 150x, a 9% ROE drop is only a <strong>0.06% spot move</strong> (&lt; 0.118% RT fee!) — flipping 14/20 gross TSL wins negative. Restrict short options to <strong>2–7DTE Weekly</strong>, keep futures leverage ≤20x, and always obey the live fee-breakeven warning.",
+      ctaLabel: "OPEN F4 FnO STRATEGY",
+    },
+  };
+
+  function openStrategyNotesModal(tabKey) {
+    const valid = STRATEGY_PRODUCT_NOTES[tabKey] ? tabKey : (state.activeView === "options" ? "fno" : state.model || "sfc3");
+    renderStrategyNotesTab(valid);
+    openModal("modalStrategyNotes");
+  }
+
+  function renderStrategyNotesTab(tabKey) {
+    const key = STRATEGY_PRODUCT_NOTES[tabKey] ? tabKey : "sfc3";
+    currentStrategyNoteTab = key;
+    const note = STRATEGY_PRODUCT_NOTES[key];
+
+    document.querySelectorAll("[data-note-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.noteTab === key);
+    });
+
+    const body = document.getElementById("stratNotesBody");
+    if (body) {
+      const badgesHtml = note.badges
+        .map((b) => `<span class="sn-badge ${b.cls}">${b.text}</span>`)
+        .join("");
+      const longHtml = note.longRules.map((r) => `<li>${r}</li>`).join("");
+      const shortHtml = note.shortRules.map((r) => `<li>${r}</li>`).join("");
+      const paramsHtml = note.params
+        .map(([k, d, desc]) => `<tr><td><strong>${k}</strong></td><td class="amber">${d}</td><td>${desc}</td></tr>`)
+        .join("");
+      const col1Title = key === "fno" ? "EXECUTION &amp; LADDER MECHANICS" : "LONG (BUY) RULES";
+      const col2Title = key === "fno" ? "P0 SAFETY &amp; SESSION GUARDS" : "SHORT (SELL) RULES";
+
+      body.innerHTML = `
+        <div class="sn-hero">
+          <div class="sn-title">${note.title}</div>
+          <div class="sn-subtitle">${note.subtitle}</div>
+          <div class="sn-badges">${badgesHtml}</div>
+        </div>
+        <div class="sn-grid-2">
+          <div class="sn-card">
+            <h5>${col1Title}</h5>
+            <ul class="sn-rule-list">${longHtml}</ul>
+          </div>
+          <div class="sn-card">
+            <h5>${col2Title}</h5>
+            <ul class="sn-rule-list">${shortHtml}</ul>
+          </div>
+        </div>
+        <div class="sn-card">
+          <h5>KEY PARAMETERS &amp; DEFAULTS</h5>
+          <table class="sn-param-table">
+            <thead>
+              <tr><th>Parameter</th><th>Default / Rule</th><th>Purpose &amp; Notes</th></tr>
+            </thead>
+            <tbody>${paramsHtml}</tbody>
+          </table>
+        </div>
+        <div class="sn-callout ${note.calloutCls}">${note.callout}</div>
+      `;
+    }
+
+    const cta = document.getElementById("btnNotesActivateModel");
+    if (cta) {
+      const alreadyActive = (key === "fno" && state.activeView === "options") || (key !== "fno" && state.activeView === "futures" && state.model === key);
+      cta.classList.toggle("hidden", alreadyActive);
+      cta.textContent = note.ctaLabel;
+    }
   }
 
   function openModal(id) {
