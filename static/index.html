@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261225l" />
+  <link rel="stylesheet" href="/styles.css?v=20261226a" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -148,6 +148,7 @@
       <div class="model-switch" id="modelSwitch" title="Switch Setup Recognition &amp; Execution Strategy">
         <button class="mdl-btn active" data-model="sfc3" type="button" title="3-Candle Base + C4 Open Entry">SFC 3 BASE<span class="mdl-auto-dot hidden" data-mdl-dot="sfc3"></span></button>
         <button class="mdl-btn" data-model="breakout" type="button" title="Flexible N-Candle High/Low Range Breakout">N-BAR BRK<span class="mdl-auto-dot hidden" data-mdl-dot="breakout"></span></button>
+        <button class="mdl-btn" data-model="supertrend" type="button" title="Supertrend + EMA(200) + ADX(14) Trend Following (Net PF 1.70–1.99)">ST+EMA200<span class="mdl-auto-dot hidden" data-mdl-dot="supertrend"></span></button>
       </div>
     </div>
     <span class="scan-meta subbar-meta" id="scanMeta">READY</span>
@@ -155,6 +156,39 @@
 
   <!-- ROW 2: CONTEXTUAL STRATEGY INDICATOR & PARAMETER BAR -->
   <section class="bb-strat-bar" id="strategyControlBar">
+      <div class="sfc-rr-bar hidden" id="stConfigBar">
+        <span class="strat-ind-pill st" id="stIndPill">ST(10,3) · EMA200 · ADX≥20</span>
+        <div class="subbar-sep"></div>
+        <div class="sfc-inline-field" title="Supertrend Wilder ATR Period">
+          <label for="stAtrInput">ATR</label>
+          <input type="number" id="stAtrInput" value="10" min="3" max="50" step="1" />
+        </div>
+        <div class="sfc-inline-field" title="Supertrend ATR Multiplier">
+          <label for="stMultInput">MULT</label>
+          <input type="number" id="stMultInput" value="3.0" min="1.0" max="10.0" step="0.1" />
+        </div>
+        <div class="sfc-inline-field" title="EMA Macro Regime Filter Period">
+          <label for="stEmaInput">EMA</label>
+          <input type="number" id="stEmaInput" value="200" min="20" max="400" step="10" />
+        </div>
+        <div class="sfc-inline-field" title="Minimum Wilder ADX(14) Threshold (0 = Off)">
+          <label for="stAdxMinInput">ADX≥</label>
+          <input type="number" id="stAdxMinInput" value="20" min="0" max="60" step="1" />
+        </div>
+        <div class="sfc-inline-field" title="Minimum SL Distance % (Fee-Drag Gate ≥ 3.6× 0.138% RT)">
+          <label for="stMinRiskInput">SL≥%</label>
+          <input type="number" id="stMinRiskInput" value="0.50" min="0" max="5.0" step="0.05" />
+        </div>
+        <div class="sfc-inline-field" title="Exit Mode: Causal Supertrend Trail vs Fixed R:R">
+          <label for="stExitModeSelect">EXIT</label>
+          <select id="stExitModeSelect" class="st-mini-select">
+            <option value="trail">TRAIL</option>
+            <option value="rr">FIXED R:R</option>
+          </select>
+        </div>
+        <span class="st-live-meta" id="stLiveMeta">ADX --</span>
+      </div>
+
       <div class="sfc-rr-bar hidden" id="brkConfigBar">
         <span class="strat-ind-pill brk" id="brkIndPill">3-BAR RANGE BOX</span>
         <div class="subbar-sep"></div>
@@ -1285,6 +1319,48 @@
           </div>
         </div>
         <div class="param-sec" style="margin-top:10px;">
+          <h4>ST+EMA200+ADX STRATEGY PARAMETERS</h4>
+          <div class="p-inline">
+            <label for="cfg_st_atr">ATR Period (3–50)</label>
+            <input type="number" id="cfg_st_atr" value="10" min="3" max="50" step="1" />
+          </div>
+          <div class="p-inline">
+            <label for="cfg_st_mult">Supertrend Multiplier (1–10)</label>
+            <input type="number" id="cfg_st_mult" value="3.0" min="1.0" max="10.0" step="0.1" />
+          </div>
+          <div class="p-inline">
+            <label for="cfg_st_ema">EMA Trend Period (20–400)</label>
+            <input type="number" id="cfg_st_ema" value="200" min="20" max="400" step="10" />
+          </div>
+          <div class="p-inline">
+            <label for="cfg_st_adx_min">ADX(14) Min (0 = Off)</label>
+            <input type="number" id="cfg_st_adx_min" value="20" min="0" max="60" step="1" />
+          </div>
+          <div class="p-inline">
+            <label for="cfg_st_min_risk">Min Risk % (Fee Gate)</label>
+            <input type="number" id="cfg_st_min_risk" value="0.50" min="0" max="5.0" step="0.05" />
+          </div>
+          <div class="p-inline">
+            <label for="cfg_st_exit_mode">Exit Mode</label>
+            <select id="cfg_st_exit_mode" style="min-width:116px;">
+              <option value="trail">Trail (Supertrend)</option>
+              <option value="rr">Fixed R:R (T1/SL)</option>
+            </select>
+          </div>
+          <div class="p-inline">
+            <label for="cfg_st_rr">R:R Target 1 (1:X)</label>
+            <input type="number" id="cfg_st_rr" value="2.0" min="0.5" max="20" step="0.1" />
+          </div>
+          <div class="p-inline">
+            <label for="cfg_st_rr_t2">R:R Target 2 (0 = Off)</label>
+            <input type="number" id="cfg_st_rr_t2" value="3.5" min="0" max="30" step="0.5" />
+          </div>
+          <div class="p-inline">
+            <label for="cfg_st_max_hold">ST Max Hold Bars (12–500)</label>
+            <input type="number" id="cfg_st_max_hold" value="96" min="12" max="500" step="4" />
+          </div>
+        </div>
+        <div class="param-sec" style="margin-top:10px;">
           <h4>LEVERAGE (DELTA EXCHANGE · <span id="cfgLevSymbol">BTCUSD</span>)</h4>
           <div class="p-inline">
             <label id="cfgLevLabel" for="cfg_leverage">Order Leverage (Max 200x)</label>
@@ -1316,6 +1392,7 @@
             <div class="model-switch" id="wlModelSwitch" title="Choose setup model to scan across symbols">
               <button class="wl-mdl-btn active" data-wl-model="sfc3" type="button">SFC 3 BASE</button>
               <button class="wl-mdl-btn" data-wl-model="breakout" type="button">N-BAR BRK</button>
+              <button class="wl-mdl-btn" data-wl-model="supertrend" type="button">ST+EMA200</button>
             </div>
           </div>
           <div class="wl-tool-group">
@@ -1588,6 +1665,7 @@
                 <option value="active">Per-Chart Independent Toggles (Recommended)</option>
                 <option value="sfc3">SFC 3 Base Only</option>
                 <option value="breakout">N-Bar Breakout Only</option>
+                <option value="supertrend">ST+EMA200+ADX Only</option>
               </select>
             </div>
             <div class="p-field">
@@ -2294,7 +2372,7 @@
     </div>
   </div>
 
-  <script src="/chart.js?v=20261225l"></script>
-  <script src="/app.js?v=20261225l"></script>
+  <script src="/chart.js?v=20261226a"></script>
+  <script src="/app.js?v=20261226a"></script>
 </body>
 </html>

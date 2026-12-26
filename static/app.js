@@ -61,9 +61,37 @@
     return { ...DEFAULT_BREAKOUT_CONFIG };
   }
 
+  const DEFAULT_SUPERTREND_CONFIG = {
+    atr_period: 10,
+    multiplier: 3.0,
+    ema_period: 200,
+    adx_period: 14,
+    adx_min: 20.0,
+    min_risk_pct: 0.50,
+    exit_mode: "trail",
+    rr_ratio: 2.0,
+    rr_t2_ratio: 3.5,
+    bull_on: true,
+    bear_on: true,
+    inc_on: true,
+    max_hold_bars: 96,
+    fee_rt_pct: 0.138,
+  };
+
+  function loadSavedSupertrendConfig() {
+    try {
+      const raw = localStorage.getItem("delta_supertrend_config");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return { ...DEFAULT_SUPERTREND_CONFIG, ...parsed };
+      }
+    } catch (_) {}
+    return { ...DEFAULT_SUPERTREND_CONFIG };
+  }
+
   function loadSavedModel() {
     const m = localStorage.getItem("delta_setup_model");
-    if (m === "breakout") return "breakout";
+    if (m === "breakout" || m === "supertrend") return m;
     if (m !== "sfc3") {
       try {
         localStorage.setItem("delta_setup_model", "sfc3");
@@ -72,19 +100,20 @@
     return "sfc3";
   }
 
-  const ALL_MODELS = ["sfc3", "breakout"];
+  const ALL_MODELS = ["sfc3", "breakout", "supertrend"];
 
   function emptyChartAutoByModel() {
     return {
       sfc3: [false, false, false, false],
       breakout: [false, false, false, false],
+      supertrend: [false, false, false, false],
     };
   }
 
   const DEFAULT_ALGO_CONFIG = {
     enabled: false, // Always boots disabled on page reload for safety
     fundPct: 10,
-    modelScope: "active", // "active" | "sfc3" | "breakout"
+    modelScope: "active", // "active" | "sfc3" | "breakout" | "supertrend"
     sfcTrigger: "c4_open", // "c4_open" | "c4_direction"
     orderType: "market_order", // "market_order" | "limit_order"
     targetSlot: "t1", // "t1" | "t2"
@@ -150,6 +179,7 @@
 
   function modelShortTag(m) {
     if (m === "breakout") return "BRK";
+    if (m === "supertrend") return "ST";
     return "SFC3";
   }
 
@@ -210,6 +240,7 @@
     ],
     sfcConfig: loadSavedSfcConfig(),
     breakoutConfig: loadSavedBreakoutConfig(),
+    supertrendConfig: loadSavedSupertrendConfig(),
     algo: loadSavedAlgoConfig(),
     crossStrategyLock: loadSavedCrossLock(),
     algoServerStatus: { running: false, last_tick_ts: 0, last_summary: "IDLE", executed_count: 0 },
@@ -311,6 +342,7 @@
     bindUI();
     syncSfcControlsFromState();
     syncBreakoutControlsFromState();
+    syncSupertrendControlsFromState();
     syncCrossLockUI();
     syncAlgoUI();
     setActiveModel(state.model, false);
@@ -481,14 +513,98 @@
     if (state.model === "breakout") {
       return `${pane.symbol} · ${pane.resolution.toUpperCase()} · ${state.breakoutConfig.lookback_candles}-BAR BREAKOUT (1:${state.breakoutConfig.rr_ratio}R)`;
     }
+    if (state.model === "supertrend") {
+      const st = state.supertrendConfig;
+      const modeLbl = st.exit_mode === "rr" ? `1:${st.rr_ratio}R` : "TRAIL";
+      return `${pane.symbol} · ${pane.resolution.toUpperCase()} · ST(${st.atr_period},${st.multiplier})+EMA${st.ema_period} (${modeLbl})`;
+    }
     return `${pane.symbol} · ${pane.resolution.toUpperCase()} · SFC 3 BASE (1:${state.sfcConfig.rr_ratio}R)`;
   }
 
   function updateOverlayDropLabel() {
     const lbl = document.getElementById("overlayDropLabel");
     if (!lbl) return;
-    const prefix = state.model === "breakout" ? `${state.breakoutConfig.lookback_candles}B BRK` : "SFC3";
+    const prefix =
+      state.model === "breakout"
+        ? `${state.breakoutConfig.lookback_candles}B BRK`
+        : state.model === "supertrend"
+        ? "ST"
+        : "SFC3";
     lbl.textContent = `${prefix}: ${(state.overlayMode || "selected").toUpperCase()}`;
+  }
+
+  function syncSupertrendControlsFromState() {
+    const c = state.supertrendConfig;
+    const setV = (id, val) => {
+      const el = document.getElementById(id);
+      if (el && document.activeElement !== el) el.value = val;
+    };
+    setV("stAtrInput", c.atr_period);
+    setV("stMultInput", c.multiplier);
+    setV("stEmaInput", c.ema_period);
+    setV("stAdxMinInput", c.adx_min);
+    setV("stMinRiskInput", c.min_risk_pct);
+    setV("stExitModeSelect", c.exit_mode);
+    setV("cfg_st_atr", c.atr_period);
+    setV("cfg_st_mult", c.multiplier);
+    setV("cfg_st_ema", c.ema_period);
+    setV("cfg_st_adx_min", c.adx_min);
+    setV("cfg_st_min_risk", c.min_risk_pct);
+    setV("cfg_st_exit_mode", c.exit_mode);
+    setV("cfg_st_rr", c.rr_ratio);
+    setV("cfg_st_rr_t2", c.rr_t2_ratio);
+    setV("cfg_st_max_hold", c.max_hold_bars);
+    const pill = document.getElementById("stIndPill");
+    if (pill) {
+      const adxLbl = Number(c.adx_min) > 0 ? `ADX≥${c.adx_min}` : "ADX OFF";
+      pill.textContent = `ST(${c.atr_period},${c.multiplier}) · EMA${c.ema_period} · ${adxLbl}`;
+    }
+  }
+
+  async function applySupertrendConfigChange(fromModal = false) {
+    const p = fromModal ? "cfg_st_" : "st";
+    const num = (id, fallback) => {
+      const el = document.getElementById(id);
+      const v = Number(el?.value);
+      return isFinite(v) ? v : fallback;
+    };
+    const atrPeriod = Math.max(3, Math.min(50, Math.round(num(fromModal ? "cfg_st_atr" : "stAtrInput", state.supertrendConfig.atr_period))));
+    const multiplier = Math.max(1.0, Math.min(10.0, Number(num(fromModal ? "cfg_st_mult" : "stMultInput", state.supertrendConfig.multiplier).toFixed(2))));
+    const emaPeriod = Math.max(20, Math.min(400, Math.round(num(fromModal ? "cfg_st_ema" : "stEmaInput", state.supertrendConfig.ema_period))));
+    const adxMin = Math.max(0.0, Math.min(60.0, Number(num(fromModal ? "cfg_st_adx_min" : "stAdxMinInput", state.supertrendConfig.adx_min).toFixed(1))));
+    const minRiskPct = Math.max(0.0, Math.min(5.0, Number(num(fromModal ? "cfg_st_min_risk" : "stMinRiskInput", state.supertrendConfig.min_risk_pct).toFixed(2))));
+    const exitEl = document.getElementById(fromModal ? "cfg_st_exit_mode" : "stExitModeSelect");
+    const exitMode = exitEl?.value === "rr" ? "rr" : "trail";
+    const rrRatio = fromModal ? Math.max(0.5, Math.min(20.0, num("cfg_st_rr", state.supertrendConfig.rr_ratio))) : state.supertrendConfig.rr_ratio;
+    const rrT2Raw = fromModal ? num("cfg_st_rr_t2", state.supertrendConfig.rr_t2_ratio) : state.supertrendConfig.rr_t2_ratio;
+    const rrT2 = rrT2Raw > 0 ? Math.max(rrRatio + 0.1, Math.min(30.0, rrT2Raw)) : 0;
+    const maxHold = fromModal ? Math.max(12, Math.min(500, Math.round(num("cfg_st_max_hold", state.supertrendConfig.max_hold_bars)))) : state.supertrendConfig.max_hold_bars;
+    void p;
+
+    state.supertrendConfig = {
+      ...state.supertrendConfig,
+      atr_period: atrPeriod,
+      multiplier,
+      ema_period: emaPeriod,
+      adx_min: adxMin,
+      min_risk_pct: minRiskPct,
+      exit_mode: exitMode,
+      rr_ratio: Number(rrRatio.toFixed(2)),
+      rr_t2_ratio: rrT2 > 0 ? Number(rrT2.toFixed(2)) : 0,
+      max_hold_bars: maxHold,
+    };
+    localStorage.setItem("delta_supertrend_config", JSON.stringify(state.supertrendConfig));
+    syncSupertrendControlsFromState();
+    const activePane = getActivePane();
+    if (activePane) {
+      document.getElementById("chartTitle").textContent = formatChartTitle(activePane);
+    }
+    if (state.model === "supertrend" && !fromModal) {
+      await rescanAllVisiblePanesFast(false);
+    }
+    if (state.algo.enabled) {
+      syncAlgoConfigToServer();
+    }
   }
 
   function syncBreakoutControlsFromState() {
@@ -538,7 +654,7 @@
   }
 
   async function setActiveModel(model, triggerRescan = true) {
-    const next = model === "breakout" ? "breakout" : "sfc3";
+    const next = model === "breakout" ? "breakout" : model === "supertrend" ? "supertrend" : "sfc3";
     state.model = next;
     localStorage.setItem("delta_setup_model", next);
 
@@ -547,6 +663,7 @@
     });
     document.getElementById("sfcRrBar")?.classList.toggle("hidden", next !== "sfc3");
     document.getElementById("brkConfigBar")?.classList.toggle("hidden", next !== "breakout");
+    document.getElementById("stConfigBar")?.classList.toggle("hidden", next !== "supertrend");
 
     const fZone = document.getElementById("formingZoneHdr");
     const fEntry = document.getElementById("formingEntryHdr");
@@ -556,20 +673,24 @@
       fZone.textContent =
         next === "breakout"
           ? `${state.breakoutConfig.lookback_candles}-BAR BOX (LO – HI)`
+          : next === "supertrend"
+          ? "CLOSE – ST FLIP"
           : "3-BASE ZONE (LO – HI)";
     }
     if (fEntry) {
       fEntry.textContent =
-        next === "breakout" ? "BREAKOUT ENTRY" : "EST C4 ENTRY";
+        next === "breakout" ? "BREAKOUT ENTRY" : next === "supertrend" ? "FLIP TRIGGER" : "EST C4 ENTRY";
     }
     if (sCol) {
       sCol.textContent =
-        next === "breakout" ? "BREAKOUT DIR" : "SFC 3 BASE DIR";
+        next === "breakout" ? "BREAKOUT DIR" : next === "supertrend" ? "ST+EMA200 DIR" : "SFC 3 BASE DIR";
     }
     if (ovForm) {
       ovForm.textContent =
         next === "breakout"
           ? "FORMING (Watching N-Bar Box)"
+          : next === "supertrend"
+          ? "FORMING (Approaching ST Flip)"
           : "FORMING (All In-Process 3-Base)";
     }
 
@@ -706,6 +827,7 @@
               config: state.config,
               sfc_config: state.sfcConfig,
               breakout_config: state.breakoutConfig,
+              supertrend_config: state.supertrendConfig,
             });
             if (state.model !== reqModel || (pane.scanSeq || 0) !== mySeq) return;
             if (res.success && res.analysis) {
@@ -721,6 +843,7 @@
                 (pane.analysis.live || []).find((p) => !p.model || p.model === reqModel) ||
                 (pane.analysis.in_process || []).find((p) => !p.model || p.model === reqModel) ||
                 null;
+              pane.chart.setStrategySeries?.(reqModel === "supertrend" ? (pane.analysis.series || null) : null);
               pane.chart.setData(pane.candles, allPats, pane.selectedPattern, !focusTop);
               if (focusTop && pane.selectedPattern) {
                 pane.chart.setSelectedPattern(pane.selectedPattern, true);
@@ -736,6 +859,8 @@
                 const mdlTag =
                   state.model === "breakout"
                     ? `${state.breakoutConfig.lookback_candles}-BAR BRK (1:${state.breakoutConfig.rr_ratio}R)`
+                    : state.model === "supertrend"
+                    ? `ST(${state.supertrendConfig.atr_period},${state.supertrendConfig.multiplier})+EMA${state.supertrendConfig.ema_period}`
                     : `SFC 3 BASE (1:${state.sfcConfig.rr_ratio}R)`;
                 document.getElementById("scanMeta").textContent = `${mdlTag} · ${res.scan_ms}ms`;
               }
@@ -901,6 +1026,7 @@
         config: state.config,
         sfc_config: state.sfcConfig,
         breakout_config: state.breakoutConfig,
+        supertrend_config: state.supertrendConfig,
       });
 
       // Discard stale response if user switched symbol/TF/model again while request was in flight
@@ -948,6 +1074,7 @@
         null;
 
       pane.chart.setResolution(pane.resolution);
+      pane.chart.setStrategySeries?.(reqModel === "supertrend" ? (pane.analysis.series || null) : null);
       pane.chart.setData(pane.candles, allPatterns, pane.selectedPattern, false);
       const baselineChanged = snapshotPaneAlgoBaselineIfChanged(pane);
       syncPaneTradeOverlays(pane);
@@ -998,6 +1125,7 @@
           config: state.config,
           sfc_config: state.sfcConfig,
           breakout_config: state.breakoutConfig,
+          supertrend_config: state.supertrendConfig,
         });
         // Guard against symbol/TF/model change while /api/rescan-candles was in flight
         if ((pane.scanSeq || 0) !== mySeq || pane.symbol !== mySym || pane.resolution !== myRes || state.model !== reqModel) return;
@@ -1015,6 +1143,7 @@
             (pane.analysis.live || []).find((p) => !p.model || p.model === reqModel) ||
             (pane.analysis.in_process || []).find((p) => !p.model || p.model === reqModel) ||
             null;
+          pane.chart.setStrategySeries?.(reqModel === "supertrend" ? (pane.analysis.series || null) : null);
           pane.chart.setData(pane.candles, allPats, pane.selectedPattern, true);
           updateTileHeader(pane);
           if (pane.index === state.activePaneIdx) {
@@ -1257,6 +1386,15 @@
     renderFormingTable(incList);
     renderConcludedTable(concList);
     renderStatsMatrix(state.analysis.stats_matrix);
+
+    const stMeta = document.getElementById("stLiveMeta");
+    if (stMeta && state.model === "supertrend") {
+      const sm = state.analysis.summary || {};
+      const adxStr = typeof sm.last_adx === "number" ? `ADX ${sm.last_adx.toFixed(1)}` : "ADX --";
+      const pfStr = typeof sm.profit_factor_net === "number" ? ` · PF_N ${sm.profit_factor_net >= 99 ? "∞" : sm.profit_factor_net.toFixed(2)}` : "";
+      const skipStr = sm.skipped_fee_gate > 0 ? ` · ${sm.skipped_fee_gate} fee-gated` : "";
+      stMeta.textContent = `${adxStr}${pfStr}${skipStr}`;
+    }
   }
 
   function renderLiveTable(rows) {
@@ -1265,6 +1403,8 @@
       const emptyMsg =
         state.model === "breakout"
           ? `No active LIVE ${state.breakoutConfig.lookback_candles}-Bar Breakout setups on ${state.symbol} ${state.resolution}. Check IN-PROCESS for active box watches or switch timeframe.`
+          : state.model === "supertrend"
+          ? `No active LIVE ST+EMA${state.supertrendConfig.ema_period} flips on ${state.symbol} ${state.resolution}. Check IN-PROCESS for approaching flips or switch timeframe (1h/4h optimal).`
           : `No active LIVE SFC 3 Base setups on ${state.symbol} ${state.resolution}. Try 30m timeframe, unchecking STRICT, or inspecting CONCLUDED / IN-PROCESS tabs.`;
       tbody.innerHTML = `<tr><td colspan="12" class="empty-td">${emptyMsg}</td></tr>`;
       return;
@@ -1314,6 +1454,8 @@
       const emptyMsg =
         state.model === "breakout"
           ? `No ${state.breakoutConfig.lookback_candles}-Bar Range Box watches forming right now on ${state.symbol} ${state.resolution}.`
+          : state.model === "supertrend"
+          ? `No ST+EMA${state.supertrendConfig.ema_period} flip watches within 1.5 ATR right now on ${state.symbol} ${state.resolution}.`
           : `No Forming 3-Candle Base setups awaiting C4 open right now on ${state.symbol} ${state.resolution}.`;
       tbody.innerHTML = `<tr><td colspan="11" class="empty-td">${emptyMsg}</td></tr>`;
       return;
@@ -1323,7 +1465,8 @@
         const sel = state.selectedPattern && state.selectedPattern.id === p.id ? "selected-row" : "";
         const dirPill = p.bull ? `<span class="pill pill-long">LONG</span>` : `<span class="pill pill-short">SHORT</span>`;
         const isSfc = p.model === "sfc3";
-        const stageLbl = isSfc ? "3-BASE → C4 WAIT" : "BOX WATCH";
+        const isSt = p.model === "supertrend";
+        const stageLbl = isSfc ? "3-BASE → C4 WAIT" : isSt ? "ST FLIP WATCH" : "BOX WATCH";
         const entryPx = p.levels.entry;
         const zone = p.zone || {};
         return `<tr class="${sel}" data-pid="${p.id}">
@@ -1366,7 +1509,7 @@
       if (rPct !== null && rPct !== undefined && isFinite(rPct)) {
         executed += 1;
         netRet += Number(rPct);
-        if (p.status_code === "SUCCESS_T1" || p.status_code === "SUCCESS_T2") wins += 1;
+        if (p.status_code === "SUCCESS_T1" || p.status_code === "SUCCESS_T2" || p.status_code === "SUCCESS_TRAIL") wins += 1;
         else if (p.status_code === "FAILED") losses += 1;
       }
     }
@@ -1402,6 +1545,7 @@
         let outPill = `<span class="pill pill-muted">🕝 TIMED OUT</span>`;
         if (p.status_code === "SUCCESS_T2") outPill = `<span class="pill pill-long">✓✓ T1+T2</span>`;
         else if (p.status_code === "SUCCESS_T1") outPill = `<span class="pill pill-long">✓ T1</span>`;
+        else if (p.status_code === "SUCCESS_TRAIL") outPill = `<span class="pill pill-long">✓ TRAIL</span>`;
         else if (p.status_code === "FAILED") outPill = `<span class="pill pill-short">✕ SL</span>`;
         else if (p.status_code === "MISSED_ENTRY") outPill = `<span class="pill pill-muted">⛔ MISSED</span>`;
         else if (p.status_code === "NO_ENTRY") outPill = `<span class="pill pill-muted">⛔ LOW SCORE</span>`;
@@ -1492,7 +1636,7 @@
       if (rPct === null || rPct === undefined || !isFinite(rPct)) continue;
       const g = Number(rPct);
       const mk = g - 0.04;
-      const tk = g - 0.10;
+      const tk = g - (state.model === "supertrend" ? Number(state.supertrendConfig.fee_rt_pct || 0.138) : 0.10);
       fTrades += 1;
       fGross += g;
       fMaker += mk;
@@ -1532,8 +1676,45 @@
       return;
     }
     if (titleEl) {
-      const prefix = p.model === "breakout" ? "N-BAR BREAKOUT INSPECTOR" : "SFC 3 BASE INSPECTOR";
+      const prefix =
+        p.model === "breakout"
+          ? "N-BAR BREAKOUT INSPECTOR"
+          : p.model === "supertrend"
+          ? "ST+EMA200+ADX INSPECTOR"
+          : "SFC 3 BASE INSPECTOR";
       titleEl.textContent = `${prefix} // ${state.symbol} ${state.resolution.toUpperCase()} — ${p.is_incomplete ? "FORMING " : ""}${p.name.toUpperCase()}`;
+    }
+
+    if (p.model === "supertrend" && p.supertrend) {
+      const st = p.supertrend;
+      const isLong = !!p.bull;
+      const netStr =
+        p.execution?.net_return_pct !== null && p.execution?.net_return_pct !== undefined
+          ? `${p.execution.net_return_pct >= 0 ? "+" : ""}${Number(p.execution.net_return_pct).toFixed(2)}%`
+          : p.execution?.unrealized_net_pct !== null && p.execution?.unrealized_net_pct !== undefined
+          ? `${p.execution.unrealized_net_pct >= 0 ? "+" : ""}${Number(p.execution.unrealized_net_pct).toFixed(2)}% (live)`
+          : "--";
+      body.innerHTML = `
+        <div class="insp-title">
+          <span class="insp-name ${p.is_incomplete ? "cyan" : isLong ? "green" : "red"}">
+            ${p.is_incomplete ? "Watching " : ""}${p.name}
+          </span>
+          <span class="pill ${isLong ? "pill-long" : "pill-short"}">${p.status_label}</span>
+        </div>
+        <div class="insp-scores">
+          <div class="insp-kv"><span>SUPERTREND</span><span class="amber">ST(${st.atr_period}, ${st.multiplier})</span></div>
+          <div class="insp-kv"><span>ADX(${st.adx_period})</span><span class="cyan">${st.adx !== null && st.adx !== undefined ? st.adx.toFixed(1) : "--"} (min ${st.adx_min})</span></div>
+          <div class="insp-kv"><span>FEE % OF R</span><span class="${st.fee_pct_of_r <= 10 ? "green" : "amber"}">${Number(st.fee_pct_of_r || 0).toFixed(1)}% (${st.fee_rt_pct}% RT)</span></div>
+          <div class="insp-kv"><span>NET RETURN</span><span class="${String(netStr).startsWith("+") ? "green" : String(netStr).startsWith("-") ? "red" : ""}">${netStr}</span></div>
+        </div>
+        <div class="insp-scores">
+          <div class="insp-kv"><span>${p.is_incomplete ? "FLIP TRIGGER" : "ENTRY (O[i+1])"}</span><span class="amber">${fmtPx(p.levels.entry)}</span></div>
+          <div class="insp-kv"><span>STOP (${st.exit_mode === "trail" ? "TRAIL ST" : "FIXED SL"})</span><span class="red">${fmtPx(p.levels.stop)} (${st.risk_pct.toFixed(2)}%)</span></div>
+          <div class="insp-kv"><span>TARGET 1 (1:${st.rr_t1}R)</span><span class="green">${fmtPx(p.levels.t1)}</span></div>
+          <div class="insp-kv"><span>EMA(${st.ema_period}) MACRO</span><span class="amber">${fmtPx(st.ema)}</span></div>
+        </div>
+      `;
+      return;
     }
 
     if (p.model === "breakout" && p.breakout) {
@@ -1670,6 +1851,8 @@
       refEl.textContent = `LOADED: ${p.is_incomplete ? "Forming " : ""}${p.name} (1:${p.sfc.rr_t1}R · SL ${fmtPx(stopPx)})`;
     } else if (p.model === "breakout" && p.breakout) {
       refEl.textContent = `LOADED: ${p.name} (1:${p.breakout.rr_t1}R · SL ${fmtPx(stopPx)})`;
+    } else if (p.model === "supertrend" && p.supertrend) {
+      refEl.textContent = `LOADED: ${p.name} (ADX ${p.supertrend.adx ?? "--"} · SL ${fmtPx(stopPx)})`;
     } else {
       refEl.textContent = `LOADED: ${p.is_incomplete ? "Potential " : ""}${p.name} (Score ${p.score.toFixed(1)})`;
     }
@@ -2779,6 +2962,9 @@
     ["brkCandlesInput", "brkRrInput", "brkRrT2Input", "brkSlBufInput"].forEach((id) => {
       document.getElementById(id)?.addEventListener("change", () => applyBreakoutConfigChange(false));
     });
+    ["stAtrInput", "stMultInput", "stEmaInput", "stAdxMinInput", "stMinRiskInput", "stExitModeSelect"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("change", () => applySupertrendConfigChange(false));
+    });
     document.getElementById("brkConfigBar")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-brk-step]");
       if (!btn) return;
@@ -3313,6 +3499,8 @@
         titleEl.textContent =
           state.wlModel === "breakout"
             ? `F2 // ${state.breakoutConfig.lookback_candles}-CANDLE RANGE BREAKOUT SCREENER (1:${state.breakoutConfig.rr_ratio}R · DELTA INDIA PROD)`
+            : state.wlModel === "supertrend"
+            ? `F2 // ST(${state.supertrendConfig.atr_period},${state.supertrendConfig.multiplier})+EMA${state.supertrendConfig.ema_period}+ADX SCREENER (DELTA INDIA PROD)`
             : "F2 // MULTI-SYMBOL SFC 3 BASE SCANNER (DELTA INDIA PROD)";
       }
     }
@@ -3596,7 +3784,7 @@
     document.querySelectorAll(".wl-mdl-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const m = btn.dataset.wlModel;
-        state.wlModel = m === "breakout" ? "breakout" : "sfc3";
+        state.wlModel = m === "breakout" ? "breakout" : m === "supertrend" ? "supertrend" : "sfc3";
         syncWatchlistModalControls(false);
       });
     });
@@ -3643,6 +3831,8 @@
       const mdlLbl =
         wlModel === "breakout"
           ? `${state.breakoutConfig.lookback_candles}-BAR BREAKOUT (1:${state.breakoutConfig.rr_ratio}R)`
+          : wlModel === "supertrend"
+          ? `ST(${state.supertrendConfig.atr_period},${state.supertrendConfig.multiplier})+EMA${state.supertrendConfig.ema_period}`
           : `SFC 3 BASE (1:${state.sfcConfig.rr_ratio}R)`;
       const tbody = document.getElementById("tbodyWatchlist");
       tbody.innerHTML = `<tr><td colspan="9" class="empty-td">Scanning ${syms.length} symbols (${mdlLbl}) on ${wlTf} across Delta India Prod...</td></tr>`;
@@ -3655,6 +3845,7 @@
         config: state.config,
         sfc_config: state.sfcConfig,
         breakout_config: state.breakoutConfig,
+        supertrend_config: state.supertrendConfig,
       });
       const rows = (res.results || []).slice();
       if (wlModel === "breakout") {
@@ -3675,6 +3866,14 @@
               } else {
                 const tag = b.current_bar_breakout ? "⚡ NOW " : "";
                 topTxt = `<span class="${top.bull ? "green" : "red"}"><strong>${tag}${top.bull ? "LONG" : "SHORT"}</strong> E:${fmtPx(top.levels.entry)} · SL:${fmtPx(top.levels.stop)} · T1:${fmtPx(top.levels.t1)}</span>`;
+              }
+            } else if (top.model === "supertrend" && top.supertrend) {
+              const st = top.supertrend;
+              if (top.is_incomplete) {
+                topTxt = `<span class="cyan">ST FLIP ${top.bull ? ">" : "<"}${fmtPx(st.st_val)} (${(st.dist_pct ?? 0).toFixed(2)}% · ADX ${st.adx ?? "--"})</span>`;
+              } else {
+                const tag = st.current_bar_entry ? "⚡ NOW " : "";
+                topTxt = `<span class="${top.bull ? "green" : "red"}"><strong>${tag}${top.bull ? "LONG" : "SHORT"}</strong> E:${fmtPx(top.levels.entry)} · SL:${fmtPx(top.levels.stop)} · ADX:${st.adx ?? "--"}</span>`;
               }
             } else {
               topTxt = `<span class="${top.is_incomplete ? "cyan" : top.bull ? "green" : "red"}">${top.is_incomplete ? "FORMING " : ""}${top.name} (${top.score.toFixed(1)}) · E:${fmtPx(top.levels.entry)}</span>`;
@@ -3844,6 +4043,11 @@
       const tr = p.breakout.trig_time || 0;
       return `breakout:${nBars}:${symbol}:${resolution}:${dir}:${st}:${tr}`;
     }
+    if (model === "supertrend" && p?.supertrend) {
+      const sigT = p.supertrend.sig_time || 0;
+      const entT = p.supertrend.entry_time || 0;
+      return `supertrend:${symbol}:${resolution}:${dir}:${sigT}:${entT}`;
+    }
     const c1t = p?.sfc?.c1?.time || 0;
     const c4t = p?.sfc?.c4?.time || 0;
     return `sfc3:${symbol}:${resolution}:${dir}:${c1t}:${c4t}`;
@@ -3888,6 +4092,7 @@
         stop_trigger_method: document.getElementById("ordTriggerMethod")?.value || "mark_price",
         sfc_config: state.sfcConfig,
         breakout_config: state.breakoutConfig,
+        supertrend_config: state.supertrendConfig,
         armed_charts: buildArmedChartsPayload(),
       });
       if (res && res.success) {
@@ -4049,6 +4254,7 @@
           config: state.config,
           sfc_config: state.sfcConfig,
           breakout_config: state.breakoutConfig,
+          supertrend_config: state.supertrendConfig,
         });
         if ((pane.scanSeq || 0) !== mySeq || pane.symbol !== mySym || pane.resolution !== myRes || state.model !== reqModel) continue;
         if (!data.success || !data.analysis) continue;
@@ -4067,6 +4273,7 @@
           (pane.analysis.live || []).find((p) => !p.model || p.model === reqModel) ||
           (pane.analysis.in_process || []).find((p) => !p.model || p.model === reqModel) ||
           null;
+        pane.chart.setStrategySeries?.(reqModel === "supertrend" ? (pane.analysis.series || null) : null);
         pane.chart.setData(pane.candles, allPats, pane.selectedPattern, true);
         updateTileHeader(pane);
         if (pane.index === state.activePaneIdx) {
@@ -4592,7 +4799,12 @@
       const tpPx = state.algo.targetSlot === "t2" && p.levels.t2 ? p.levels.t2 : p.levels.t1;
       const slPx = p.levels.stop;
       const entryPx = p.levels.entry || lastPx;
-      const activeRrCfg = activeModel === "breakout" ? state.breakoutConfig : state.sfcConfig;
+      const activeRrCfg =
+        activeModel === "breakout"
+          ? state.breakoutConfig
+          : activeModel === "supertrend"
+          ? state.supertrendConfig
+          : state.sfcConfig;
       const rrRatio =
         state.algo.targetSlot === "t2" && activeRrCfg.rr_t2_ratio > 0
           ? activeRrCfg.rr_t2_ratio
@@ -4651,6 +4863,7 @@
 
       const isSfc = p.model === "sfc3";
       const isBrk = p.model === "breakout";
+      const isSt = p.model === "supertrend";
       let entryReady = false;
       if (isSfc) {
         const c4 = p.sfc?.c4;
@@ -4673,6 +4886,13 @@
           !!p.execution?.entry_hit &&
           !p.execution?.t1_hit &&
           trigBar === lastIdx;
+      } else if (isSt) {
+        const entBar = p.supertrend?.entry_bar ?? -1;
+        entryReady =
+          p.status_code === "LIVE_TARGETS_PENDING" &&
+          !!p.execution?.entry_hit &&
+          !p.execution?.t1_hit &&
+          entBar === lastIdx;
       }
       if (!entryReady) continue;
 
@@ -4710,6 +4930,25 @@
     };
     localStorage.setItem("delta_sfc_config", JSON.stringify(state.sfcConfig));
     localStorage.setItem("delta_breakout_config", JSON.stringify(state.breakoutConfig));
+    state.supertrendConfig = {
+      ...state.supertrendConfig,
+      atr_period: Math.max(3, Math.min(50, Math.round(Number(document.getElementById("cfg_st_atr")?.value || state.supertrendConfig.atr_period)))),
+      multiplier: Math.max(1.0, Math.min(10.0, Number(document.getElementById("cfg_st_mult")?.value || state.supertrendConfig.multiplier))),
+      ema_period: Math.max(20, Math.min(400, Math.round(Number(document.getElementById("cfg_st_ema")?.value || state.supertrendConfig.ema_period)))),
+      adx_min: Math.max(0.0, Math.min(60.0, Number(document.getElementById("cfg_st_adx_min")?.value ?? state.supertrendConfig.adx_min))),
+      min_risk_pct: Math.max(0.0, Math.min(5.0, Number(document.getElementById("cfg_st_min_risk")?.value ?? state.supertrendConfig.min_risk_pct))),
+      exit_mode: document.getElementById("cfg_st_exit_mode")?.value === "rr" ? "rr" : "trail",
+      rr_ratio: Math.max(0.5, Math.min(20.0, Number(document.getElementById("cfg_st_rr")?.value || state.supertrendConfig.rr_ratio))),
+      rr_t2_ratio: Math.max(0.0, Math.min(30.0, Number(document.getElementById("cfg_st_rr_t2")?.value ?? state.supertrendConfig.rr_t2_ratio))),
+      max_hold_bars: Math.max(12, Math.min(500, Math.round(Number(document.getElementById("cfg_st_max_hold")?.value || state.supertrendConfig.max_hold_bars)))),
+      bull_on: state.config.bull_on,
+      bear_on: state.config.bear_on,
+      inc_on: state.config.inc_on,
+      use_lookback: state.config.use_lookback,
+      lookback_bars: state.config.lookback_bars,
+    };
+    localStorage.setItem("delta_supertrend_config", JSON.stringify(state.supertrendConfig));
+    syncSupertrendControlsFromState();
     syncMaIndicatorsToCharts();
   }
 

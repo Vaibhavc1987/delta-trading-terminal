@@ -10,6 +10,7 @@ Verification suite for Delta Trading Terminal:
 from delta_client import DeltaExchangeClient, PaperTradingBroker
 from sfc_engine import Sfc3BaseScanner, SfcConfig
 from breakout_engine import BreakoutConfig, RangeBreakoutScanner
+from supertrend_engine import SupertrendConfig, SupertrendScanner
 
 
 def test_paper_broker_and_hmac():
@@ -2580,13 +2581,207 @@ def test_model_analysis_isolation():
         px += 10.0 if (i % 3 == 0) else -6.0
         candles.append({"time": base_t + i * 900, "open": px, "high": px + 25.0, "low": px - 25.0, "close": px + 5.0, "volume": 100.0})
 
-    for mdl in ("sfc3", "breakout"):
+    for mdl in ("sfc3", "breakout", "supertrend"):
         res_m = TerminalHandler._run_model_analysis(None, mdl, candles, {})
         assert res_m.get("model") == mdl, f"Expected analysis model {mdl}, got {res_m.get('model')}"
         for bucket in ("live", "in_process", "concluded"):
             for item in res_m.get(bucket) or []:
                 assert item.get("model") == mdl, f"Cross-model leak in {mdl}.{bucket}: {item.get('model')}"
-    print("  OK TerminalHandler._run_model_analysis isolation (sfc3 vs breakout) verified.")
+    print("  OK TerminalHandler._run_model_analysis isolation (sfc3 vs breakout vs supertrend) verified.")
+
+
+def test_supertrend_ema200_adx_engine():
+    """Verify Supertrend + EMA(200) + ADX(14) causal signals, fee gate, trail vs RR exits, net stats & real cache smoke test."""
+    import json
+    import os
+    from pathlib import Path
+    from server import TerminalHandler
+
+    base_t = 1790000000
+
+    def _mk_bar(idx, o, h, l, c, v=100.0):
+        return {"time": base_t + idx * 3600, "open": float(o), "high": float(h), "low": float(l), "close": float(c), "volume": float(v)}
+
+    # 1. Warm-up guard returns clean empty result when insufficient candles
+    short_candles = [_mk_bar(i, 100, 102, 99, 101) for i in range(60)]
+    res_empty = SupertrendScanner(SupertrendConfig(ema_period=200)).scan(short_candles)
+    assert res_empty["model"] == "supertrend"
+    assert res_empty["summary"]["total_detected"] == 0
+    assert res_empty["series"] == []
+
+    # 2. Deterministic Long flip gated by EMA & ADX
+    # Build gentle uptrend -> sharp pullback to flip ST bearish -> rebound to flip ST bullish above EMA
+    candles = []
+    px = 100.0
+    idx = 0
+    # 100 bars slow climb (EMA well below price)
+    for _ in range(100):
+        o = px
+        c = px + 0.5
+        candles.append(_mk_bar(idx, o, max(o, c) + 0.4, min(o, c) - 0.4, c))
+        px = c
+        idx += 1
+    # Pullback 6 bars (flips ST bearish while staying ABOVE EMA50!)
+    for _ in range(6):
+        o = px
+        c = px - 1.5
+        candles.append(_mk_bar(idx, o, max(o, c) + 0.4, min(o, c) - 0.4, c))
+        px = c
+        idx += 1
+    # Strong breakout recovery 25 bars (triggers ST bullish flip above EMA50)
+    for _ in range(25):
+        o = px
+        c = px + 2.5
+        candles.append(_mk_bar(idx, o, max(o, c) + 0.5, min(o, c) - 0.5, c))
+        px = c
+        idx += 1
+
+    cfg_long = SupertrendConfig(atr_period=10, multiplier=2.5, ema_period=50, adx_period=14, adx_min=15.0, min_risk_pct=0.5, exit_mode="trail", max_hold_bars=40)
+    res_long = SupertrendScanner(cfg_long).scan(candles)
+    assert res_long["model"] == "supertrend"
+    assert len(res_long["series"]) == len(candles)
+    all_long = res_long["live"] + res_long["concluded"]
+    assert any(p["direction"] == "LONG" for p in all_long), f"Expected deterministic LONG flip, got {res_long['summary']}"
+    for p in all_long:
+        assert p["id"].startswith("st_10_25_")
+        assert p["ema"] is not None and p["adx"] is not None and p["fee_pct_of_r"] >= 0.0
+        # Verify causal entry at O[sig_bar + 1]
+        sb = p["supertrend"]["sig_bar"]
+        eb = p["supertrend"]["entry_bar"]
+        assert eb == sb + 1
+        assert abs(p["levels"]["entry"] - candles[eb]["open"]) < 1e-6
+
+    # 3. Deterministic Short flip (exact mirror!)
+    inv_candles = []
+    px = 200.0
+    idx = 0
+    for _ in range(100):
+        o = px
+        c = px - 0.5
+        inv_candles.append(_mk_bar(idx, o, max(o, c) + 0.4, min(o, c) - 0.4, c))
+        px = c
+        idx += 1
+    # Pullback 6 bars (flips ST bullish while staying BELOW EMA50!)
+    for _ in range(6):
+        o = px
+        c = px + 1.5
+        inv_candles.append(_mk_bar(idx, o, max(o, c) + 0.4, min(o, c) - 0.4, c))
+        px = c
+        idx += 1
+    for _ in range(25):
+        o = px
+        c = px - 2.5
+        inv_candles.append(_mk_bar(idx, o, max(o, c) + 0.5, min(o, c) - 0.5, c))
+        px = c
+        idx += 1
+    res_short = SupertrendScanner(cfg_long).scan(inv_candles)
+    all_short = res_short["live"] + res_short["concluded"]
+    assert any(p["direction"] == "SHORT" for p in all_short), f"Expected deterministic SHORT flip, got {res_short['summary']}"
+
+    # 3b. Verify EMA filter strictly blocks a bullish flip below EMA50!
+    ema_block_candles = []
+    px = 100.0
+    idx = 0
+    for _ in range(100):
+        o = px
+        c = px + 0.5
+        ema_block_candles.append(_mk_bar(idx, o, max(o, c) + 0.4, min(o, c) - 0.4, c))
+        px = c
+        idx += 1
+    for _ in range(10):
+        o = px
+        c = px - 2.2
+        ema_block_candles.append(_mk_bar(idx, o, max(o, c) + 0.5, min(o, c) - 0.5, c))
+        px = c
+        idx += 1
+    for _ in range(25):
+        o = px
+        c = px + 2.5
+        ema_block_candles.append(_mk_bar(idx, o, max(o, c) + 0.5, min(o, c) - 0.5, c))
+        px = c
+        idx += 1
+    res_ema_blk = SupertrendScanner(cfg_long).scan(ema_block_candles)
+    assert res_ema_blk["summary"]["completed_total"] == 0, "Expected EMA(50) filter to block flip below EMA"
+
+    # 4. ADX filter strictly blocks low-ADX choppy flips (ADX ~9.8)
+    adx_candles = []
+    px = 100.0
+    for k in range(120):
+        d = 3.0 if (k % 8 in (0, 1, 2, 3)) else -3.0
+        o = px
+        c = px + d
+        adx_candles.append(_mk_bar(k, o, max(o, c) + 1.0, min(o, c) - 1.0, c))
+        px = c
+    res_adx_open = SupertrendScanner(SupertrendConfig(atr_period=10, multiplier=1.5, ema_period=50, adx_period=14, adx_min=0.0, min_risk_pct=0.0, exit_mode="trail")).scan(adx_candles)
+    open_sigs = res_adx_open["live"] + res_adx_open["concluded"]
+    assert len(open_sigs) >= 5 and all(p["adx"] is not None and p["adx"] < 20.0 for p in open_sigs)
+    cfg_hi_adx = SupertrendConfig(atr_period=10, multiplier=1.5, ema_period=50, adx_period=14, adx_min=20.0, min_risk_pct=0.0, exit_mode="trail")
+    res_adx_blocked = SupertrendScanner(cfg_hi_adx).scan(adx_candles)
+    assert res_adx_blocked["summary"]["completed_total"] == 0, "Expected ADX>=20 filter to block choppy flips"
+
+    # 5. Fee-drag min_risk_pct gate strictly rejects signals & counts skipped_fee_gate
+    cfg_hi_risk = SupertrendConfig(atr_period=10, multiplier=2.5, ema_period=50, adx_period=14, adx_min=0.0, min_risk_pct=4.99, exit_mode="trail")
+    res_fee_gate = SupertrendScanner(cfg_hi_risk).scan(candles)
+    assert res_fee_gate["summary"]["skipped_fee_gate"] >= 1, "Expected min_risk_pct gate to skip tight signals"
+
+    # 6. Fixed R:R mode + Net-of-fee stats (0.138% RT) + TIMED_OUT MTM honesty
+    cfg_rr = SupertrendConfig(atr_period=10, multiplier=2.5, ema_period=50, adx_period=14, adx_min=0.0, min_risk_pct=0.5, exit_mode="rr", rr_ratio=2.0, rr_t2_ratio=3.5, max_hold_bars=12, fee_rt_pct=0.138)
+    # Add 30 flat continuation bars so trade definitely concludes/times out
+    flat_tail = list(candles)
+    for k in range(30):
+        c_last = flat_tail[-1]["close"]
+        flat_tail.append(_mk_bar(len(flat_tail), c_last, c_last + 0.3, c_last - 0.3, c_last + 0.05))
+    res_rr = SupertrendScanner(cfg_rr).scan(flat_tail)
+    sm_rr = res_rr["summary"]
+    assert sm_rr["concluded_count"] >= 1
+    assert sm_rr["profit_factor_net"] is not None
+    assert sm_rr["total_return_pct"] is not None and sm_rr["net_return_pct"] is not None
+    assert sm_rr["net_return_pct"] < sm_rr["total_return_pct"], "Net return must be strictly less than gross after 0.138% RT fee"
+    for p in res_rr["concluded"]:
+        assert p["net_return_pct"] is not None
+        assert p["execution"]["return_pct"] is not None
+        assert p["net_return_pct"] <= p["execution"]["return_pct"] + 0.01
+
+    # 7. Real worst-case SL-before-TP check: in RR mode, bar hitting BOTH SL and TP on same candle resolves as FAILED
+    rr_tie_candles = list(candles)
+    # Find where first entry happens when scanning without tail
+    res_find = SupertrendScanner(SupertrendConfig(atr_period=10, multiplier=2.5, ema_period=50, adx_period=14, adx_min=0.0, min_risk_pct=0.5, exit_mode="rr", rr_ratio=1.5, rr_t2_ratio=0.0)).scan(rr_tie_candles)
+    target_p = (res_find["live"] + res_find["concluded"])[0]
+    eb = target_p["supertrend"]["entry_bar"]
+    sl_px = target_p["levels"]["init_stop"]
+    t1_px = target_p["levels"]["t1"]
+    rr_tie_candles[eb] = _mk_bar(eb, target_p["levels"]["entry"], max(t1_px, sl_px) + 5.0, min(t1_px, sl_px) - 5.0, target_p["levels"]["entry"])
+    res_tie = SupertrendScanner(SupertrendConfig(atr_period=10, multiplier=2.5, ema_period=50, adx_period=14, adx_min=0.0, min_risk_pct=0.5, exit_mode="rr", rr_ratio=1.5, rr_t2_ratio=0.0)).scan(rr_tie_candles)
+    tie_p = next(x for x in res_tie["concluded"] if x["id"] == target_p["id"])
+    assert tie_p["status_code"] == "FAILED", f"Expected worst-case SL-before-TP on simultaneous bar, got {tie_p['status_code']}"
+
+    # 8. Real candle cache smoke test (if delta_candles_cache.json is present)
+    cache_candidates = [
+        Path(__file__).resolve().parent / "delta_candles_cache.json",
+        Path("/Users/vaibhav/.gemini/antigravity/brain/5037c87d-0427-4403-beaf-21c385d4e859/scratch/delta_candles_cache.json"),
+    ]
+    cache_path = None
+    for cand in cache_candidates:
+        try:
+            if cand.exists() and os.access(cand, os.R_OK):
+                cache_path = cand
+                break
+        except OSError:
+            continue
+    if cache_path:
+        raw_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        cd = raw_cache.get("candles", raw_cache)
+        for sym in ("BTCUSD", "ETHUSD", "SOLUSD"):
+            for tf in ("1h", "4h"):
+                c_list = cd.get(f"{sym}_{tf}") or (cd.get(sym, {}).get(tf) if isinstance(cd.get(sym), dict) else None) or []
+                if len(c_list) >= 210:
+                    r_real = SupertrendScanner(SupertrendConfig()).scan(c_list)
+                    sm_r = r_real["summary"]
+                    print(f"    [CACHE] {sym} {tf}: N={sm_r['concluded_count']} WR_N={sm_r['win_rate_net']}% PF_N={sm_r['profit_factor_net']} Net={sm_r['net_return_pct']}% Skip={sm_r['skipped_fee_gate']}")
+    else:
+        print("    [CACHE] delta_candles_cache.json not accessible in sandbox; synthetic checks complete.")
+
+    print("  OK Supertrend + EMA(200) + ADX(14) engine (warmup, Long/Short, ADX gate, fee gate, trail vs RR, SL-before-TP, net stats) verified.")
 
 
 def test_cross_strategy_lock():
@@ -2802,6 +2997,7 @@ if __name__ == "__main__":
     test_sfc_3_base_long_short_and_rr()
     test_flexible_n_candle_range_breakout()
     test_model_analysis_isolation()
+    test_supertrend_ema200_adx_engine()
     test_options_straddle_strangle_strategy()
     test_options_paused_session_side_change_and_531pm_auto_start()
     test_options_expiry_cutoff_and_entry_halted_531pm_auto_resume()

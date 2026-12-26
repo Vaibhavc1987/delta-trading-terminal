@@ -78,8 +78,10 @@
       this._vwapCache = [];     // { vwap, result: { values, upper, lower, breaks } }
       this._vwapCacheDirty = true;
 
-      // Active setup model for chart-level pattern isolation (sfc3 | breakout)
+      // Active setup model for chart-level pattern isolation (sfc3 | breakout | supertrend)
       this.activeModel = null;
+      // Optional server-computed strategy series for pixel-exact Supertrend+EMA200 overlay
+      this.strategySeries = null;
 
       this.mouse = { x: -1, y: -1, inside: false };
       this.drag = { active: false, startX: 0, startY: 0, startViewStart: 0, startYOffset: 0 };
@@ -152,6 +154,9 @@
 
     setActiveModel(model) {
       this.activeModel = model || null;
+      if (this.activeModel !== "supertrend") {
+        this.strategySeries = null;
+      }
       if (
         this.activeModel &&
         this.selectedPattern &&
@@ -160,6 +165,11 @@
       ) {
         this.selectedPattern = null;
       }
+      this.render();
+    }
+
+    setStrategySeries(series) {
+      this.strategySeries = Array.isArray(series) && series.length ? series : null;
       this.render();
     }
 
@@ -1123,6 +1133,13 @@
           const span = Math.max(46, Math.min(100, (endBar - b.start_bar) + 34));
           this.viewCount = Math.min(span, Math.max(this.candles.length + 20, 56));
           this.viewStart = Math.max(0, Math.min(b.start_bar - 10, this.candles.length - this.viewCount + this.rightPadBars));
+        } else if (pattern.model === "supertrend" && pattern.supertrend) {
+          const st = pattern.supertrend;
+          const ex = pattern.execution || {};
+          const endBar = ex.exit_bar ?? ex.stop_bar ?? ex.t2_bar ?? ex.t1_bar ?? this.candles.length - 1;
+          const span = Math.max(52, Math.min(140, (endBar - st.sig_bar) + 36));
+          this.viewCount = Math.min(span, Math.max(this.candles.length + 20, 64));
+          this.viewStart = Math.max(0, Math.min(st.sig_bar - 12, this.candles.length - this.viewCount + this.rightPadBars));
         } else {
           const xBar = pattern.points.X.bar;
           const endBar = pattern.points.D ? pattern.points.D.bar : this.candles.length - 1;
@@ -1768,7 +1785,12 @@
       this._drawSupertrendLines(ctx, iStart, iEnd, xForBar, yForPrice, padT, plotH);
       this._drawVwapLines(ctx, iStart, iEnd, xForBar, yForPrice);
 
-      // Draw Patterns (SFC 3 Base or N-Bar Breakout)
+      // Draw ST+EMA200 Strategy Overlay (isolated strictly to activeModel === "supertrend")
+      if (this.activeModel === "supertrend" && this.strategySeries && this.strategySeries.length) {
+        this._drawSupertrendStrategySeries(ctx, iStart, iEnd, xForBar, yForPrice);
+      }
+
+      // Draw Patterns (SFC 3 Base, N-Bar Breakout, or ST+EMA200)
       for (const pat of toDraw) {
         const isSel = !!(selInDraw && pat.id === selInDraw.id);
         this._drawPattern(ctx, pat, xForBar, yForPrice, padL, plotW, isSel, barStep, candleW);
@@ -2356,6 +2378,195 @@
         this._drawBreakoutPattern(ctx, pat, xForBar, yForPrice, padL, plotW, isSelected, barStep, candleW);
         return;
       }
+      if (pat.model === "supertrend" && pat.supertrend) {
+        this._drawSupertrendPattern(ctx, pat, xForBar, yForPrice, padL, plotW, isSelected, barStep, candleW);
+        return;
+      }
+    }
+
+    _drawSupertrendStrategySeries(ctx, iStart, iEnd, xForBar, yForPrice) {
+      const series = this.strategySeries;
+      if (!series || !series.length || !this.candles.length) return;
+      const byTime = new Map();
+      for (let s = 0; s < series.length; s++) {
+        byTime.set(Number(series[s].t), series[s]);
+      }
+
+      // 1. Subtle dashed EMA(200) macro regime line (#f59e0b)
+      ctx.save();
+      ctx.strokeStyle = "rgba(245, 158, 11, 0.80)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      let emaOpen = false;
+      for (let i = iStart; i <= iEnd; i++) {
+        const pt = byTime.get(Number(this.candles[i].time));
+        if (!pt || typeof pt.ema !== "number" || !isFinite(pt.ema)) {
+          emaOpen = false;
+          continue;
+        }
+        const x = xForBar(i);
+        const y = yForPrice(pt.ema);
+        if (!emaOpen) {
+          ctx.moveTo(x, y);
+          emaOpen = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // 2. Continuous Supertrend step-line (emerald #10b981 bull / crimson #ef4444 bear)
+      ctx.save();
+      ctx.lineWidth = 1.8;
+      let prevX = null;
+      let prevY = null;
+      let prevDir = null;
+      for (let i = iStart; i <= iEnd; i++) {
+        const pt = byTime.get(Number(this.candles[i].time));
+        if (!pt || typeof pt.st !== "number" || !isFinite(pt.st) || (pt.dir !== 1 && pt.dir !== -1)) {
+          prevX = null;
+          prevY = null;
+          prevDir = null;
+          continue;
+        }
+        const x = xForBar(i);
+        const y = yForPrice(pt.st);
+        const col = pt.dir === 1 ? "#10b981" : "#ef4444";
+        if (prevX !== null && prevDir === pt.dir) {
+          ctx.strokeStyle = col;
+          ctx.beginPath();
+          ctx.moveTo(prevX, prevY);
+          ctx.lineTo(x, prevY);
+          ctx.lineTo(x, y);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(x, y, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        prevX = x;
+        prevY = y;
+        prevDir = pt.dir;
+      }
+      ctx.restore();
+    }
+
+    _drawSupertrendPattern(ctx, pat, xForBar, yForPrice, padL, plotW, isSelected, barStep, candleW) {
+      const st = pat.supertrend;
+      const lv = pat.levels || {};
+      const ex = pat.execution || {};
+      if (!st) return;
+
+      const isBull = !!pat.bull;
+      const isForming = !!pat.is_incomplete;
+      const accent = isForming ? "#38bdf8" : isBull ? "#10b981" : "#ef4444";
+      const entryBar = st.entry_bar;
+      const lastBar = Math.max(0, this.candles.length - 1);
+      const endBar = isForming
+        ? lastBar
+        : pat.category === "concluded"
+        ? Math.max(entryBar, ex.exit_bar ?? ex.stop_bar ?? ex.t2_bar ?? ex.t1_bar ?? entryBar)
+        : lastBar;
+
+      const xEntry = xForBar(entryBar);
+      const xEnd = xForBar(Math.max(entryBar, endBar));
+      if (!isSelected && (xEnd < padL - 24 || xEntry > padL + plotW + 24)) return;
+
+      // 1. Entry triangle marker on entry_bar
+      if (!isForming && typeof lv.entry === "number" && isFinite(lv.entry)) {
+        const cEnt = this.candles[entryBar];
+        const yTri = cEnt
+          ? (isBull ? yForPrice(cEnt.low) + 12 : yForPrice(cEnt.high) - 12)
+          : yForPrice(lv.entry);
+        ctx.save();
+        ctx.fillStyle = accent;
+        ctx.strokeStyle = "#0b111a";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        if (isBull) {
+          ctx.moveTo(xEntry, yTri - 7);
+          ctx.lineTo(xEntry - 5.5, yTri + 3);
+          ctx.lineTo(xEntry + 5.5, yTri + 3);
+        } else {
+          ctx.moveTo(xEntry, yTri + 7);
+          ctx.lineTo(xEntry - 5.5, yTri - 3);
+          ctx.lineTo(xEntry + 5.5, yTri - 3);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 2. Trailing stop step dots during trade
+      const trails = Array.isArray(st.trail_points) ? st.trail_points : [];
+      if (isSelected && trails.length) {
+        ctx.save();
+        ctx.fillStyle = "#f59e0b";
+        for (let k = 0; k < trails.length; k++) {
+          const tp = trails[k];
+          if (typeof tp.bar !== "number" || typeof tp.stop !== "number") continue;
+          const tx = xForBar(tp.bar);
+          if (tx < padL - 8 || tx > padL + plotW + 8) continue;
+          const ty = yForPrice(tp.stop);
+          ctx.beginPath();
+          ctx.arc(tx, ty, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // 3. Dashed Entry / SL / T1 / T2 rails when selected
+      if (isSelected && typeof lv.entry === "number" && typeof lv.stop === "number") {
+        const isActive = pat.category === "live" || isForming;
+        const railEndX = isActive
+          ? padL + plotW - 2
+          : Math.min(padL + plotW - 2, Math.max(xEnd + 60, xEntry + 120));
+
+        const drawRail = (px, color, dash, label) => {
+          if (typeof px !== "number" || !isFinite(px)) return;
+          const y = Math.round(yForPrice(px)) + 0.5;
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash(dash);
+          ctx.beginPath();
+          ctx.moveTo(xEntry, y);
+          ctx.lineTo(railEndX, y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.font = "700 9.5px 'IBM Plex Mono', monospace";
+          const tw = ctx.measureText(label).width + 8;
+          const lx = Math.max(padL + 2, Math.min(railEndX - tw, xEntry + 4));
+          ctx.fillStyle = "rgba(11, 17, 26, 0.88)";
+          ctx.fillRect(lx, y - 13, tw, 12);
+          ctx.fillStyle = color;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, lx + 4, y - 7);
+          ctx.restore();
+        };
+
+        drawRail(lv.entry, "#f59e0b", [4, 3], `${isForming ? "FLIP" : "ENT"} ${formatPrice(lv.entry)}`);
+        drawRail(lv.stop, "#ef4444", [3, 3], `SL ${formatPrice(lv.stop)}`);
+        drawRail(lv.t1, "#10b981", [5, 4], `T1 ${formatPrice(lv.t1)}`);
+        if (typeof lv.t2 === "number" && isFinite(lv.t2)) {
+          drawRail(lv.t2, "#34d399", [2, 3], `T2 ${formatPrice(lv.t2)}`);
+        }
+      }
+
+      // 4. Compact status badge
+      const cAnchor = this.candles[entryBar];
+      const yBadge = cAnchor
+        ? (isBull ? yForPrice(cAnchor.low) + 26 : yForPrice(cAnchor.high) - 26)
+        : yForPrice(lv.entry || 0);
+      const anchor = { x: xEntry, y: yBadge };
+      const headTag = `ST ${isBull ? "L" : "S"}`;
+      const statusMeta = getConfirmedStatusMeta(pat);
+      this._drawPatternStatusBadge(ctx, anchor, headTag, accent, statusMeta, isBull, padL, plotW, isSelected);
     }
 
     _drawSfcPattern(ctx, pat, xForBar, yForPrice, padL, plotW, isSelected, barStep, candleW) {
@@ -3171,7 +3382,7 @@
         border: "#00e676",
       };
     }
-    if (ex.t1_hit || code === "SUCCESS_T1" || code === "LIVE_T1_HIT") {
+    if (ex.t1_hit || code === "SUCCESS_T1" || code === "SUCCESS_TRAIL" || code === "LIVE_T1_HIT") {
       return {
         iconKind: "single_tick",
         text: "",
