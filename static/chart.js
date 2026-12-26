@@ -154,7 +154,7 @@
 
     setActiveModel(model) {
       this.activeModel = model || null;
-      if (this.activeModel !== "supertrend") {
+      if (this.activeModel !== "supertrend" && this.activeModel !== "avwap") {
         this.strategySeries = null;
       }
       if (
@@ -1140,6 +1140,13 @@
           const span = Math.max(52, Math.min(140, (endBar - st.sig_bar) + 36));
           this.viewCount = Math.min(span, Math.max(this.candles.length + 20, 64));
           this.viewStart = Math.max(0, Math.min(st.sig_bar - 12, this.candles.length - this.viewCount + this.rightPadBars));
+        } else if (pattern.model === "avwap" && pattern.avwap) {
+          const av = pattern.avwap;
+          const ex = pattern.execution || {};
+          const endBar = ex.exit_bar ?? ex.stop_bar ?? ex.t2_bar ?? ex.t1_bar ?? this.candles.length - 1;
+          const span = Math.max(48, Math.min(130, (endBar - av.sig_bar) + 34));
+          this.viewCount = Math.min(span, Math.max(this.candles.length + 20, 60));
+          this.viewStart = Math.max(0, Math.min(av.sig_bar - 12, this.candles.length - this.viewCount + this.rightPadBars));
         } else {
           const xBar = pattern.points.X.bar;
           const endBar = pattern.points.D ? pattern.points.D.bar : this.candles.length - 1;
@@ -1785,9 +1792,11 @@
       this._drawSupertrendLines(ctx, iStart, iEnd, xForBar, yForPrice, padT, plotH);
       this._drawVwapLines(ctx, iStart, iEnd, xForBar, yForPrice);
 
-      // Draw ST+EMA200 Strategy Overlay (isolated strictly to activeModel === "supertrend")
+      // Draw ST+EMA200 or AVWAP Strategy Overlay (strictly isolated to active model)
       if (this.activeModel === "supertrend" && this.strategySeries && this.strategySeries.length) {
         this._drawSupertrendStrategySeries(ctx, iStart, iEnd, xForBar, yForPrice);
+      } else if (this.activeModel === "avwap" && this.strategySeries && this.strategySeries.length) {
+        this._drawAvwapStrategySeries(ctx, iStart, iEnd, xForBar, yForPrice);
       }
 
       // Draw Patterns (SFC 3 Base, N-Bar Breakout, or ST+EMA200)
@@ -2382,6 +2391,137 @@
         this._drawSupertrendPattern(ctx, pat, xForBar, yForPrice, padL, plotW, isSelected, barStep, candleW);
         return;
       }
+      if (pat.model === "avwap" && pat.avwap) {
+        this._drawAvwapPattern(ctx, pat, xForBar, yForPrice, padL, plotW, isSelected, barStep, candleW);
+        return;
+      }
+    }
+
+    _drawAvwapStrategySeries(ctx, iStart, iEnd, xForBar, yForPrice) {
+      const series = this.strategySeries;
+      if (!series || !series.length || !this.candles.length) return;
+      const byTime = new Map();
+      for (let s = 0; s < series.length; s++) {
+        byTime.set(Number(series[s].t), series[s]);
+      }
+
+      // 1. Subtle dashed EMA(200) macro trend line (#f59e0b)
+      ctx.save();
+      ctx.strokeStyle = "rgba(245, 158, 11, 0.78)";
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      let emaOpen = false;
+      for (let i = iStart; i <= iEnd; i++) {
+        const pt = byTime.get(Number(this.candles[i].time));
+        if (!pt || typeof pt.ema !== "number" || !isFinite(pt.ema)) {
+          emaOpen = false;
+          continue;
+        }
+        const x = xForBar(i);
+        const y = yForPrice(pt.ema);
+        if (!emaOpen) {
+          ctx.moveTo(x, y);
+          emaOpen = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // 2. Crisp Cyan Anchored VWAP line (#22d3ee), breaking cleanly on UTC session anchor resets!
+      ctx.save();
+      ctx.strokeStyle = "#22d3ee";
+      ctx.lineWidth = 1.85;
+      ctx.beginPath();
+      let open = false;
+      for (let i = iStart; i <= iEnd; i++) {
+        const pt = byTime.get(Number(this.candles[i].time));
+        if (!pt || typeof pt.vwap !== "number" || !isFinite(pt.vwap)) {
+          open = false;
+          continue;
+        }
+        const x = xForBar(i);
+        const y = yForPrice(pt.vwap);
+        if (!open || pt.reset) {
+          ctx.moveTo(x, y);
+          open = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    _drawAvwapPattern(ctx, pat, xForBar, yForPrice, padL, plotW, isSelected, barStep, candleW) {
+      const av = pat.avwap;
+      const lv = pat.levels || {};
+      const ex = pat.execution || {};
+      if (!av) return;
+
+      const isBull = !!pat.bull;
+      const isForming = !!pat.is_incomplete;
+      const accent = isForming ? "#38bdf8" : isBull ? "#22d3ee" : "#f43f5e";
+      const lastBar = Math.max(0, this.candles.length - 1);
+      const startBar = isForming ? av.sig_bar : (av.entry_bar ?? av.sig_bar);
+      const endBar = isForming
+        ? lastBar
+        : pat.category === "concluded"
+        ? (ex.exit_bar ?? lastBar)
+        : lastBar;
+
+      const x1 = xForBar(startBar);
+      const x2 = Math.max(x1 + 36, Math.min(padL + plotW, xForBar(endBar) + (pat.category === "live" ? 36 : 0)));
+
+      ctx.save();
+      const entryPx = Number(lv.entry || 0);
+      const stopPx = Number(lv.stop || 0);
+      const t1Px = Number(lv.t1 || 0);
+      const t2Px = lv.t2 != null ? Number(lv.t2) : null;
+
+      const drawRail = (px, color, dash, label) => {
+        if (!px || !isFinite(px)) return;
+        const y = yForPrice(px);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = isSelected ? 1.7 : 1.25;
+        ctx.setLineDash(dash);
+        ctx.beginPath();
+        ctx.moveTo(x1, y);
+        ctx.lineTo(x2, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.font = "bold 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillStyle = color;
+        ctx.textAlign = "left";
+        ctx.fillText(label, x1 + 4, y - 3);
+      };
+
+      drawRail(entryPx, accent, isForming ? [4, 3] : [], `${isForming ? "WATCH" : isBull ? "LONG" : "SHORT"} VWAP ${entryPx.toFixed(entryPx >= 100 ? 1 : 4)}`);
+      drawRail(stopPx, "#ef4444", [4, 3], `SL ${stopPx.toFixed(stopPx >= 100 ? 1 : 4)}`);
+      if (t1Px) drawRail(t1Px, "#10b981", [5, 3], `T1 ${t1Px.toFixed(t1Px >= 100 ? 1 : 4)}`);
+      if (t2Px) drawRail(t2Px, "rgba(16, 185, 129, 0.72)", [3, 3], `T2 ${t2Px.toFixed(t2Px >= 100 ? 1 : 4)}`);
+
+      // Entry triangle marker
+      if (!isForming && av.entry_bar != null && entryPx > 0) {
+        const mx = xForBar(av.entry_bar);
+        const my = yForPrice(entryPx);
+        ctx.fillStyle = accent;
+        ctx.beginPath();
+        if (isBull) {
+          ctx.moveTo(mx, my + 2);
+          ctx.lineTo(mx - 6, my + 12);
+          ctx.lineTo(mx + 6, my + 12);
+        } else {
+          ctx.moveTo(mx, my - 2);
+          ctx.lineTo(mx - 6, my - 12);
+          ctx.lineTo(mx + 6, my - 12);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
     _drawSupertrendStrategySeries(ctx, iStart, iEnd, xForBar, yForPrice) {

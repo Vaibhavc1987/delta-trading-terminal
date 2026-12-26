@@ -89,9 +89,38 @@
     return { ...DEFAULT_SUPERTREND_CONFIG };
   }
 
+  const DEFAULT_AVWAP_CONFIG = {
+    anchor_mode: "auto",
+    ema_period: 200,
+    atr_period: 14,
+    sl_atr_mult: 1.8,
+    vol_period: 20,
+    vol_mult: 1.0,
+    require_volume: true,
+    min_risk_pct: 0.50,
+    rr_ratio: 2.0,
+    rr_t2_ratio: 3.0,
+    bull_on: true,
+    bear_on: true,
+    inc_on: true,
+    max_hold_bars: 72,
+    fee_rt_pct: 0.138,
+  };
+
+  function loadSavedAvwapConfig() {
+    try {
+      const raw = localStorage.getItem("delta_avwap_config");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return { ...DEFAULT_AVWAP_CONFIG, ...parsed };
+      }
+    } catch (_) {}
+    return { ...DEFAULT_AVWAP_CONFIG };
+  }
+
   function loadSavedModel() {
     const m = localStorage.getItem("delta_setup_model");
-    if (m === "breakout" || m === "supertrend") return m;
+    if (m === "breakout" || m === "supertrend" || m === "avwap") return m;
     if (m !== "sfc3") {
       try {
         localStorage.setItem("delta_setup_model", "sfc3");
@@ -100,20 +129,21 @@
     return "sfc3";
   }
 
-  const ALL_MODELS = ["sfc3", "breakout", "supertrend"];
+  const ALL_MODELS = ["sfc3", "breakout", "supertrend", "avwap"];
 
   function emptyChartAutoByModel() {
     return {
       sfc3: [false, false, false, false],
       breakout: [false, false, false, false],
       supertrend: [false, false, false, false],
+      avwap: [false, false, false, false],
     };
   }
 
   const DEFAULT_ALGO_CONFIG = {
     enabled: false, // Always boots disabled on page reload for safety
     fundPct: 10,
-    modelScope: "active", // "active" | "sfc3" | "breakout" | "supertrend"
+    modelScope: "active", // "active" | "sfc3" | "breakout" | "supertrend" | "avwap"
     sfcTrigger: "c4_open", // "c4_open" | "c4_direction"
     orderType: "market_order", // "market_order" | "limit_order"
     targetSlot: "t1", // "t1" | "t2"
@@ -180,6 +210,7 @@
   function modelShortTag(m) {
     if (m === "breakout") return "BRK";
     if (m === "supertrend") return "ST";
+    if (m === "avwap") return "VWAP";
     return "SFC3";
   }
 
@@ -241,6 +272,7 @@
     sfcConfig: loadSavedSfcConfig(),
     breakoutConfig: loadSavedBreakoutConfig(),
     supertrendConfig: loadSavedSupertrendConfig(),
+    avwapConfig: loadSavedAvwapConfig(),
     algo: loadSavedAlgoConfig(),
     crossStrategyLock: loadSavedCrossLock(),
     algoServerStatus: { running: false, last_tick_ts: 0, last_summary: "IDLE", executed_count: 0 },
@@ -343,6 +375,7 @@
     syncSfcControlsFromState();
     syncBreakoutControlsFromState();
     syncSupertrendControlsFromState();
+    syncAvwapControlsFromState();
     syncCrossLockUI();
     syncAlgoUI();
     setActiveModel(state.model, false);
@@ -518,6 +551,11 @@
       const modeLbl = st.exit_mode === "rr" ? `1:${st.rr_ratio}R` : "TRAIL";
       return `${pane.symbol} · ${pane.resolution.toUpperCase()} · ST(${st.atr_period},${st.multiplier})+EMA${st.ema_period} (${modeLbl})`;
     }
+    if (state.model === "avwap") {
+      const av = state.avwapConfig;
+      const anc = av.anchor_mode === "weekly" ? "W" : av.anchor_mode === "daily" ? "D" : "AUTO";
+      return `${pane.symbol} · ${pane.resolution.toUpperCase()} · AVWAP(${anc})+EMA${av.ema_period} (1:${av.rr_ratio}R)`;
+    }
     return `${pane.symbol} · ${pane.resolution.toUpperCase()} · SFC 3 BASE (1:${state.sfcConfig.rr_ratio}R)`;
   }
 
@@ -529,6 +567,8 @@
         ? `${state.breakoutConfig.lookback_candles}B BRK`
         : state.model === "supertrend"
         ? "ST"
+        : state.model === "avwap"
+        ? "AVWAP"
         : "SFC3";
     lbl.textContent = `${prefix}: ${(state.overlayMode || "selected").toUpperCase()}`;
   }
@@ -607,6 +647,83 @@
     }
   }
 
+  function syncAvwapControlsFromState() {
+    const c = state.avwapConfig;
+    const setV = (id, val) => {
+      const el = document.getElementById(id);
+      if (el && document.activeElement !== el) el.value = val;
+    };
+    setV("avwapAnchorSelect", c.anchor_mode);
+    setV("avwapEmaInput", c.ema_period);
+    setV("avwapSlAtrInput", c.sl_atr_mult);
+    setV("avwapVolMultInput", c.vol_mult);
+    setV("avwapMinRiskInput", c.min_risk_pct);
+    setV("avwapRrInput", c.rr_ratio);
+    setV("cfg_avwap_anchor", c.anchor_mode);
+    setV("cfg_avwap_ema", c.ema_period);
+    setV("cfg_avwap_atr", c.atr_period);
+    setV("cfg_avwap_sl_atr", c.sl_atr_mult);
+    setV("cfg_avwap_vol_mult", c.vol_mult);
+    setV("cfg_avwap_min_risk", c.min_risk_pct);
+    setV("cfg_avwap_rr", c.rr_ratio);
+    setV("cfg_avwap_rr_t2", c.rr_t2_ratio);
+    setV("cfg_avwap_max_hold", c.max_hold_bars);
+    const rv = document.getElementById("cfg_avwap_req_vol");
+    if (rv) rv.checked = !!c.require_volume;
+    const pill = document.getElementById("avwapIndPill");
+    if (pill) {
+      const anc = c.anchor_mode === "weekly" ? "W" : c.anchor_mode === "daily" ? "D" : "AUTO";
+      const volLbl = c.require_volume ? `VOL≥${c.vol_mult}x` : "VOL OPT";
+      pill.textContent = `AVWAP(${anc}) · EMA${c.ema_period} · ${volLbl}`;
+    }
+  }
+
+  async function applyAvwapConfigChange(fromModal = false) {
+    const num = (id, fallback) => {
+      const el = document.getElementById(id);
+      const v = Number(el?.value);
+      return isFinite(v) ? v : fallback;
+    };
+    const ancEl = document.getElementById(fromModal ? "cfg_avwap_anchor" : "avwapAnchorSelect");
+    const anchorMode = ancEl?.value === "weekly" ? "weekly" : ancEl?.value === "daily" ? "daily" : "auto";
+    const emaPeriod = Math.max(20, Math.min(400, Math.round(num(fromModal ? "cfg_avwap_ema" : "avwapEmaInput", state.avwapConfig.ema_period))));
+    const atrPeriod = fromModal ? Math.max(5, Math.min(50, Math.round(num("cfg_avwap_atr", state.avwapConfig.atr_period)))) : state.avwapConfig.atr_period;
+    const slAtrMult = Math.max(0.5, Math.min(6.0, Number(num(fromModal ? "cfg_avwap_sl_atr" : "avwapSlAtrInput", state.avwapConfig.sl_atr_mult).toFixed(2))));
+    const volMult = Math.max(0.0, Math.min(5.0, Number(num(fromModal ? "cfg_avwap_vol_mult" : "avwapVolMultInput", state.avwapConfig.vol_mult).toFixed(2))));
+    const minRiskPct = Math.max(0.0, Math.min(5.0, Number(num(fromModal ? "cfg_avwap_min_risk" : "avwapMinRiskInput", state.avwapConfig.min_risk_pct).toFixed(2))));
+    const rrRatio = Math.max(0.5, Math.min(20.0, Number(num(fromModal ? "cfg_avwap_rr" : "avwapRrInput", state.avwapConfig.rr_ratio).toFixed(2))));
+    const rrT2Raw = fromModal ? num("cfg_avwap_rr_t2", state.avwapConfig.rr_t2_ratio) : state.avwapConfig.rr_t2_ratio;
+    const rrT2 = rrT2Raw > 0 ? Math.max(rrRatio + 0.1, Math.min(30.0, Number(rrT2Raw.toFixed(2)))) : 0;
+    const maxHold = fromModal ? Math.max(12, Math.min(500, Math.round(num("cfg_avwap_max_hold", state.avwapConfig.max_hold_bars)))) : state.avwapConfig.max_hold_bars;
+    const reqVol = fromModal ? !!document.getElementById("cfg_avwap_req_vol")?.checked : state.avwapConfig.require_volume;
+
+    state.avwapConfig = {
+      ...state.avwapConfig,
+      anchor_mode: anchorMode,
+      ema_period: emaPeriod,
+      atr_period: atrPeriod,
+      sl_atr_mult: slAtrMult,
+      vol_mult: volMult,
+      require_volume: reqVol,
+      min_risk_pct: minRiskPct,
+      rr_ratio: rrRatio,
+      rr_t2_ratio: rrT2,
+      max_hold_bars: maxHold,
+    };
+    localStorage.setItem("delta_avwap_config", JSON.stringify(state.avwapConfig));
+    syncAvwapControlsFromState();
+    const activePane = getActivePane();
+    if (activePane) {
+      document.getElementById("chartTitle").textContent = formatChartTitle(activePane);
+    }
+    if (state.model === "avwap" && !fromModal) {
+      await rescanAllVisiblePanesFast(false);
+    }
+    if (state.algo.enabled) {
+      syncAlgoConfigToServer();
+    }
+  }
+
   function syncBreakoutControlsFromState() {
     const c = state.breakoutConfig;
     const setV = (id, val) => {
@@ -654,7 +771,7 @@
   }
 
   async function setActiveModel(model, triggerRescan = true) {
-    const next = model === "breakout" ? "breakout" : model === "supertrend" ? "supertrend" : "sfc3";
+    const next = model === "breakout" ? "breakout" : model === "supertrend" ? "supertrend" : model === "avwap" ? "avwap" : "sfc3";
     state.model = next;
     localStorage.setItem("delta_setup_model", next);
 
@@ -664,6 +781,7 @@
     document.getElementById("sfcRrBar")?.classList.toggle("hidden", next !== "sfc3");
     document.getElementById("brkConfigBar")?.classList.toggle("hidden", next !== "breakout");
     document.getElementById("stConfigBar")?.classList.toggle("hidden", next !== "supertrend");
+    document.getElementById("avwapConfigBar")?.classList.toggle("hidden", next !== "avwap");
 
     const fZone = document.getElementById("formingZoneHdr");
     const fEntry = document.getElementById("formingEntryHdr");
@@ -675,15 +793,17 @@
           ? `${state.breakoutConfig.lookback_candles}-BAR BOX (LO – HI)`
           : next === "supertrend"
           ? "CLOSE – ST FLIP"
+          : next === "avwap"
+          ? "CLOSE – AVWAP"
           : "3-BASE ZONE (LO – HI)";
     }
     if (fEntry) {
       fEntry.textContent =
-        next === "breakout" ? "BREAKOUT ENTRY" : next === "supertrend" ? "FLIP TRIGGER" : "EST C4 ENTRY";
+        next === "breakout" ? "BREAKOUT ENTRY" : next === "supertrend" ? "FLIP TRIGGER" : next === "avwap" ? "RECLAIM ENTRY" : "EST C4 ENTRY";
     }
     if (sCol) {
       sCol.textContent =
-        next === "breakout" ? "BREAKOUT DIR" : next === "supertrend" ? "ST+EMA200 DIR" : "SFC 3 BASE DIR";
+        next === "breakout" ? "BREAKOUT DIR" : next === "supertrend" ? "ST+EMA200 DIR" : next === "avwap" ? "AVWAP DIR" : "SFC 3 BASE DIR";
     }
     if (ovForm) {
       ovForm.textContent =
@@ -691,6 +811,8 @@
           ? "FORMING (Watching N-Bar Box)"
           : next === "supertrend"
           ? "FORMING (Approaching ST Flip)"
+          : next === "avwap"
+          ? "FORMING (Approaching AVWAP)"
           : "FORMING (All In-Process 3-Base)";
     }
 
@@ -828,6 +950,7 @@
               sfc_config: state.sfcConfig,
               breakout_config: state.breakoutConfig,
               supertrend_config: state.supertrendConfig,
+              avwap_config: state.avwapConfig,
             });
             if (state.model !== reqModel || (pane.scanSeq || 0) !== mySeq) return;
             if (res.success && res.analysis) {
@@ -843,7 +966,7 @@
                 (pane.analysis.live || []).find((p) => !p.model || p.model === reqModel) ||
                 (pane.analysis.in_process || []).find((p) => !p.model || p.model === reqModel) ||
                 null;
-              pane.chart.setStrategySeries?.(reqModel === "supertrend" ? (pane.analysis.series || null) : null);
+              pane.chart.setStrategySeries?.((reqModel === "supertrend" || reqModel === "avwap") ? (pane.analysis.series || null) : null);
               pane.chart.setData(pane.candles, allPats, pane.selectedPattern, !focusTop);
               if (focusTop && pane.selectedPattern) {
                 pane.chart.setSelectedPattern(pane.selectedPattern, true);
@@ -861,6 +984,8 @@
                     ? `${state.breakoutConfig.lookback_candles}-BAR BRK (1:${state.breakoutConfig.rr_ratio}R)`
                     : state.model === "supertrend"
                     ? `ST(${state.supertrendConfig.atr_period},${state.supertrendConfig.multiplier})+EMA${state.supertrendConfig.ema_period}`
+                    : state.model === "avwap"
+                    ? `AVWAP+EMA${state.avwapConfig.ema_period}`
                     : `SFC 3 BASE (1:${state.sfcConfig.rr_ratio}R)`;
                 document.getElementById("scanMeta").textContent = `${mdlTag} · ${res.scan_ms}ms`;
               }
@@ -1027,6 +1152,7 @@
         sfc_config: state.sfcConfig,
         breakout_config: state.breakoutConfig,
         supertrend_config: state.supertrendConfig,
+        avwap_config: state.avwapConfig,
       });
 
       // Discard stale response if user switched symbol/TF/model again while request was in flight
@@ -1074,7 +1200,7 @@
         null;
 
       pane.chart.setResolution(pane.resolution);
-      pane.chart.setStrategySeries?.(reqModel === "supertrend" ? (pane.analysis.series || null) : null);
+      pane.chart.setStrategySeries?.((reqModel === "supertrend" || reqModel === "avwap") ? (pane.analysis.series || null) : null);
       pane.chart.setData(pane.candles, allPatterns, pane.selectedPattern, false);
       const baselineChanged = snapshotPaneAlgoBaselineIfChanged(pane);
       syncPaneTradeOverlays(pane);
@@ -1126,6 +1252,7 @@
           sfc_config: state.sfcConfig,
           breakout_config: state.breakoutConfig,
           supertrend_config: state.supertrendConfig,
+          avwap_config: state.avwapConfig,
         });
         // Guard against symbol/TF/model change while /api/rescan-candles was in flight
         if ((pane.scanSeq || 0) !== mySeq || pane.symbol !== mySym || pane.resolution !== myRes || state.model !== reqModel) return;
@@ -1143,7 +1270,7 @@
             (pane.analysis.live || []).find((p) => !p.model || p.model === reqModel) ||
             (pane.analysis.in_process || []).find((p) => !p.model || p.model === reqModel) ||
             null;
-          pane.chart.setStrategySeries?.(reqModel === "supertrend" ? (pane.analysis.series || null) : null);
+          pane.chart.setStrategySeries?.((reqModel === "supertrend" || reqModel === "avwap") ? (pane.analysis.series || null) : null);
           pane.chart.setData(pane.candles, allPats, pane.selectedPattern, true);
           updateTileHeader(pane);
           if (pane.index === state.activePaneIdx) {
@@ -1395,6 +1522,19 @@
       const skipStr = sm.skipped_fee_gate > 0 ? ` · ${sm.skipped_fee_gate} fee-gated` : "";
       stMeta.textContent = `${adxStr}${pfStr}${skipStr}`;
     }
+    const avMeta = document.getElementById("avwapLiveMeta");
+    if (avMeta && state.model === "avwap") {
+      const sm = state.analysis.summary || {};
+      const vwStr = typeof sm.last_vwap === "number" ? `VWAP ${fmtPx(sm.last_vwap)}` : "VWAP --";
+      const pfStr = typeof sm.profit_factor_net === "number" ? ` · PF_N ${sm.profit_factor_net >= 99 ? "∞" : sm.profit_factor_net.toFixed(2)}` : "";
+      const skipStr = sm.skipped_fee_gate > 0 ? ` · ${sm.skipped_fee_gate} fee-gated` : "";
+      avMeta.textContent = `${vwStr}${pfStr}${skipStr}`;
+      const pill = document.getElementById("avwapIndPill");
+      if (pill && sm.anchor_tag) {
+        const volLbl = state.avwapConfig.require_volume ? `VOL≥${state.avwapConfig.vol_mult}x` : "VOL OPT";
+        pill.textContent = `AVWAP(${sm.anchor_tag}) · EMA${state.avwapConfig.ema_period} · ${volLbl}`;
+      }
+    }
   }
 
   function renderLiveTable(rows) {
@@ -1405,6 +1545,8 @@
           ? `No active LIVE ${state.breakoutConfig.lookback_candles}-Bar Breakout setups on ${state.symbol} ${state.resolution}. Check IN-PROCESS for active box watches or switch timeframe.`
           : state.model === "supertrend"
           ? `No active LIVE ST+EMA${state.supertrendConfig.ema_period} flips on ${state.symbol} ${state.resolution}. Check IN-PROCESS for approaching flips or switch timeframe (1h/4h optimal).`
+          : state.model === "avwap"
+          ? `No active LIVE AVWAP reclaims on ${state.symbol} ${state.resolution}. Check IN-PROCESS for setups approaching AVWAP (1h optimal).`
           : `No active LIVE SFC 3 Base setups on ${state.symbol} ${state.resolution}. Try 30m timeframe, unchecking STRICT, or inspecting CONCLUDED / IN-PROCESS tabs.`;
       tbody.innerHTML = `<tr><td colspan="12" class="empty-td">${emptyMsg}</td></tr>`;
       return;
@@ -1456,6 +1598,8 @@
           ? `No ${state.breakoutConfig.lookback_candles}-Bar Range Box watches forming right now on ${state.symbol} ${state.resolution}.`
           : state.model === "supertrend"
           ? `No ST+EMA${state.supertrendConfig.ema_period} flip watches within 1.5 ATR right now on ${state.symbol} ${state.resolution}.`
+          : state.model === "avwap"
+          ? `No AVWAP reclaim watches within 1.0 ATR right now on ${state.symbol} ${state.resolution}.`
           : `No Forming 3-Candle Base setups awaiting C4 open right now on ${state.symbol} ${state.resolution}.`;
       tbody.innerHTML = `<tr><td colspan="11" class="empty-td">${emptyMsg}</td></tr>`;
       return;
@@ -1466,7 +1610,8 @@
         const dirPill = p.bull ? `<span class="pill pill-long">LONG</span>` : `<span class="pill pill-short">SHORT</span>`;
         const isSfc = p.model === "sfc3";
         const isSt = p.model === "supertrend";
-        const stageLbl = isSfc ? "3-BASE → C4 WAIT" : isSt ? "ST FLIP WATCH" : "BOX WATCH";
+        const isAv = p.model === "avwap";
+        const stageLbl = isSfc ? "3-BASE → C4 WAIT" : isSt ? "ST FLIP WATCH" : isAv ? "VWAP WATCH" : "BOX WATCH";
         const entryPx = p.levels.entry;
         const zone = p.zone || {};
         return `<tr class="${sel}" data-pid="${p.id}">
@@ -1636,7 +1781,7 @@
       if (rPct === null || rPct === undefined || !isFinite(rPct)) continue;
       const g = Number(rPct);
       const mk = g - 0.04;
-      const tk = g - (state.model === "supertrend" ? Number(state.supertrendConfig.fee_rt_pct || 0.138) : 0.10);
+      const tk = g - (state.model === "supertrend" ? Number(state.supertrendConfig.fee_rt_pct || 0.138) : state.model === "avwap" ? Number(state.avwapConfig.fee_rt_pct || 0.138) : 0.10);
       fTrades += 1;
       fGross += g;
       fMaker += mk;
@@ -1681,6 +1826,8 @@
           ? "N-BAR BREAKOUT INSPECTOR"
           : p.model === "supertrend"
           ? "ST+EMA200+ADX INSPECTOR"
+          : p.model === "avwap"
+          ? "AVWAP RECLAIM INSPECTOR"
           : "SFC 3 BASE INSPECTOR";
       titleEl.textContent = `${prefix} // ${state.symbol} ${state.resolution.toUpperCase()} — ${p.is_incomplete ? "FORMING " : ""}${p.name.toUpperCase()}`;
     }
@@ -2965,6 +3112,9 @@
     ["stAtrInput", "stMultInput", "stEmaInput", "stAdxMinInput", "stMinRiskInput", "stExitModeSelect"].forEach((id) => {
       document.getElementById(id)?.addEventListener("change", () => applySupertrendConfigChange(false));
     });
+    ["avwapAnchorSelect", "avwapEmaInput", "avwapSlAtrInput", "avwapVolMultInput", "avwapMinRiskInput", "avwapRrInput"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("change", () => applyAvwapConfigChange(false));
+    });
     document.getElementById("brkConfigBar")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-brk-step]");
       if (!btn) return;
@@ -3501,6 +3651,8 @@
             ? `F2 // ${state.breakoutConfig.lookback_candles}-CANDLE RANGE BREAKOUT SCREENER (1:${state.breakoutConfig.rr_ratio}R · DELTA INDIA PROD)`
             : state.wlModel === "supertrend"
             ? `F2 // ST(${state.supertrendConfig.atr_period},${state.supertrendConfig.multiplier})+EMA${state.supertrendConfig.ema_period}+ADX SCREENER (DELTA INDIA PROD)`
+            : state.wlModel === "avwap"
+            ? `F2 // AVWAP RECLAIM + EMA${state.avwapConfig.ema_period} SCREENER (DELTA INDIA PROD)`
             : "F2 // MULTI-SYMBOL SFC 3 BASE SCANNER (DELTA INDIA PROD)";
       }
     }
@@ -3784,7 +3936,7 @@
     document.querySelectorAll(".wl-mdl-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const m = btn.dataset.wlModel;
-        state.wlModel = m === "breakout" ? "breakout" : m === "supertrend" ? "supertrend" : "sfc3";
+        state.wlModel = m === "breakout" ? "breakout" : m === "supertrend" ? "supertrend" : m === "avwap" ? "avwap" : "sfc3";
         syncWatchlistModalControls(false);
       });
     });
@@ -3833,6 +3985,8 @@
           ? `${state.breakoutConfig.lookback_candles}-BAR BREAKOUT (1:${state.breakoutConfig.rr_ratio}R)`
           : wlModel === "supertrend"
           ? `ST(${state.supertrendConfig.atr_period},${state.supertrendConfig.multiplier})+EMA${state.supertrendConfig.ema_period}`
+          : wlModel === "avwap"
+          ? `AVWAP+EMA${state.avwapConfig.ema_period}`
           : `SFC 3 BASE (1:${state.sfcConfig.rr_ratio}R)`;
       const tbody = document.getElementById("tbodyWatchlist");
       tbody.innerHTML = `<tr><td colspan="9" class="empty-td">Scanning ${syms.length} symbols (${mdlLbl}) on ${wlTf} across Delta India Prod...</td></tr>`;
@@ -3846,6 +4000,7 @@
         sfc_config: state.sfcConfig,
         breakout_config: state.breakoutConfig,
         supertrend_config: state.supertrendConfig,
+        avwap_config: state.avwapConfig,
       });
       const rows = (res.results || []).slice();
       if (wlModel === "breakout") {
@@ -3874,6 +4029,14 @@
               } else {
                 const tag = st.current_bar_entry ? "⚡ NOW " : "";
                 topTxt = `<span class="${top.bull ? "green" : "red"}"><strong>${tag}${top.bull ? "LONG" : "SHORT"}</strong> E:${fmtPx(top.levels.entry)} · SL:${fmtPx(top.levels.stop)} · ADX:${st.adx ?? "--"}</span>`;
+              }
+            } else if (top.model === "avwap" && top.avwap) {
+              const av = top.avwap;
+              if (top.is_incomplete) {
+                topTxt = `<span class="cyan">VWAP(${av.anchor_tag}) ${top.bull ? ">" : "<"}${fmtPx(av.vwap)} · EMA${av.ema_period}</span>`;
+              } else {
+                const tag = av.current_bar_entry ? "⚡ NOW " : "";
+                topTxt = `<span class="${top.bull ? "green" : "red"}"><strong>${tag}${top.bull ? "LONG" : "SHORT"}</strong> E:${fmtPx(top.levels.entry)} · SL:${fmtPx(top.levels.stop)} · V:${av.vol_ratio}x</span>`;
               }
             } else {
               topTxt = `<span class="${top.is_incomplete ? "cyan" : top.bull ? "green" : "red"}">${top.is_incomplete ? "FORMING " : ""}${top.name} (${top.score.toFixed(1)}) · E:${fmtPx(top.levels.entry)}</span>`;
@@ -4048,6 +4211,11 @@
       const entT = p.supertrend.entry_time || 0;
       return `supertrend:${symbol}:${resolution}:${dir}:${sigT}:${entT}`;
     }
+    if (model === "avwap" && p?.avwap) {
+      const sigT = p.avwap.sig_time || 0;
+      const entT = p.avwap.entry_time || 0;
+      return `avwap:${p.avwap.anchor_tag || "D"}:${symbol}:${resolution}:${dir}:${sigT}:${entT}`;
+    }
     const c1t = p?.sfc?.c1?.time || 0;
     const c4t = p?.sfc?.c4?.time || 0;
     return `sfc3:${symbol}:${resolution}:${dir}:${c1t}:${c4t}`;
@@ -4093,6 +4261,7 @@
         sfc_config: state.sfcConfig,
         breakout_config: state.breakoutConfig,
         supertrend_config: state.supertrendConfig,
+        avwap_config: state.avwapConfig,
         armed_charts: buildArmedChartsPayload(),
       });
       if (res && res.success) {
@@ -4255,6 +4424,7 @@
           sfc_config: state.sfcConfig,
           breakout_config: state.breakoutConfig,
           supertrend_config: state.supertrendConfig,
+          avwap_config: state.avwapConfig,
         });
         if ((pane.scanSeq || 0) !== mySeq || pane.symbol !== mySym || pane.resolution !== myRes || state.model !== reqModel) continue;
         if (!data.success || !data.analysis) continue;
@@ -4949,6 +5119,7 @@
     };
     localStorage.setItem("delta_supertrend_config", JSON.stringify(state.supertrendConfig));
     syncSupertrendControlsFromState();
+    applyAvwapConfigChange(true);
     syncMaIndicatorsToCharts();
   }
 
@@ -5123,6 +5294,27 @@
     if (autoResVal !== undefined && autoResVal !== null) {
       state.opt.autoResumeNextSession = !!autoResVal;
       renderOptionsSessionAutoResumeBtn();
+    }
+    const feeChk = document.getElementById("optFeeAdjustPnl");
+    if (feeChk && cfg.fee_adjust_pnl !== undefined && cfg.fee_adjust_pnl !== null) {
+      feeChk.checked = !!cfg.fee_adjust_pnl;
+      const badge = document.getElementById("optFeeGuardBadge");
+      if (badge) {
+        badge.textContent = feeChk.checked ? "FEE-ADJ ON" : "GROSS ONLY";
+        badge.className = `opt-rule-badge ${feeChk.checked ? "ok" : "locked"}`;
+      }
+    }
+    const smChk = document.getElementById("optShortOptMarginRoe");
+    if (smChk && cfg.short_option_margin_roe !== undefined && cfg.short_option_margin_roe !== null) {
+      smChk.checked = !!cfg.short_option_margin_roe;
+    }
+    const eslEl = document.getElementById("optEmergencySlPct");
+    if (eslEl && document.activeElement !== eslEl && cfg.emergency_sl_pct !== undefined && cfg.emergency_sl_pct !== null) {
+      eslEl.value = String(cfg.emergency_sl_pct);
+    }
+    const ecEl = document.getElementById("optExpiryCutoffMins");
+    if (ecEl && document.activeElement !== ecEl && cfg.expiry_cutoff_mins !== undefined && cfg.expiry_cutoff_mins !== null) {
+      ecEl.value = String(cfg.expiry_cutoff_mins);
     }
   }
 
@@ -5765,6 +5957,34 @@
         }
       }
       flashChartToast(`DAILY 5:31 PM IST AUTO-START (GLOBAL): ${state.opt.autoResumeNextSession ? "ON" : "OFF"}`);
+    });
+
+    const pushP0SafetyGuards = async () => {
+      updateOptionsTslHint();
+      const feeAdj = !!document.getElementById("optFeeAdjustPnl")?.checked;
+      const shortRoe = !!document.getElementById("optShortOptMarginRoe")?.checked;
+      const emergSl = Math.max(0, Math.min(200, Number(document.getElementById("optEmergencySlPct")?.value ?? 60)));
+      const expCut = Math.max(15, Math.min(360, Math.round(Number(document.getElementById("optExpiryCutoffMins")?.value ?? 120))));
+      const badge = document.getElementById("optFeeGuardBadge");
+      if (badge) {
+        badge.textContent = feeAdj ? "FEE-ADJ ON" : "GROSS ONLY";
+        badge.className = `opt-rule-badge ${feeAdj ? "ok" : "locked"}`;
+      }
+      if (state.opt.statusSnap?.config) {
+        const res = await apiPost("/api/options/strategy/settings", {
+          fee_adjust_pnl: feeAdj,
+          short_option_margin_roe: shortRoe,
+          emergency_sl_pct: emergSl,
+          expiry_cutoff_mins: expCut,
+        });
+        if (res && res.success) {
+          state.opt.statusSnap = res;
+          renderOptionsStrategyStatus(res);
+        }
+      }
+    };
+    ["optFeeAdjustPnl", "optShortOptMarginRoe", "optEmergencySlPct", "optExpiryCutoffMins"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("change", () => pushP0SafetyGuards());
     });
 
     document.getElementById("btnOptStart")?.addEventListener("click", () => handleOptionsStartClick());
@@ -7254,6 +7474,10 @@
       })(),
       max_session_sls: Math.max(0, Math.min(20, Math.round(Number(document.getElementById("optMaxSessionSls")?.value || 0)))),
       auto_resume_next_session: !!state.opt.autoResumeNextSession,
+      fee_adjust_pnl: document.getElementById("optFeeAdjustPnl") ? !!document.getElementById("optFeeAdjustPnl").checked : true,
+      short_option_margin_roe: document.getElementById("optShortOptMarginRoe") ? !!document.getElementById("optShortOptMarginRoe").checked : true,
+      emergency_sl_pct: Math.max(0, Math.min(200, Number(document.getElementById("optEmergencySlPct")?.value ?? 60))),
+      expiry_cutoff_mins: Math.max(15, Math.min(360, Math.round(Number(document.getElementById("optExpiryCutoffMins")?.value ?? 120)))),
     };
   }
 
@@ -7425,6 +7649,27 @@
     const tr = trRaw !== "" && trRaw !== undefined ? Math.max(0.5, Number(trRaw)) : 5;
     const effAct = Math.max(act, tr);
     const minLock = Math.max(0, effAct - tr);
+    // Live Fee-Breakeven ROE% Guard Warning (especially critical on 50x–200x perpetual futures!)
+    const feeBeEl = document.getElementById("optFeeBeHint");
+    const isFut = optIsFuture(state.opt.strategyType || "straddle");
+    const lev = isFut ? Math.max(1, Number(state.opt.leverage || 100)) : 1;
+    const estBeRoe = isFut
+      ? (0.118 * lev)
+      : (typeof m.breakeven_fee_pct === "number" && m.breakeven_fee_pct > 0 ? m.breakeven_fee_pct : 0);
+    if (feeBeEl) {
+      const feeOn = document.getElementById("optFeeAdjustPnl") ? !!document.getElementById("optFeeAdjustPnl").checked : true;
+      const emerg = Math.max(0, Number(document.getElementById("optEmergencySlPct")?.value ?? 60));
+      const cutM = Math.max(15, Math.round(Number(document.getElementById("optExpiryCutoffMins")?.value ?? 120)));
+      const beTxt = isFut
+        ? `~${estBeRoe.toFixed(1)}% ROE @ ${lev}x`
+        : (estBeRoe > 0 ? `~${estBeRoe.toFixed(1)}%` : "0.118% RT × lev");
+      if (on && isFut && tr < estBeRoe) {
+        feeBeEl.innerHTML = `<span class="opt-fee-warn">⚠ TSL Drop ${tr}% &lt; ${estBeRoe.toFixed(1)}% fee breakeven @ ${lev}x!</span> · Emerg SL: ${emerg > 0 ? "-" + emerg + "%" : "OFF"} · Cut: ${cutM}m`;
+      } else {
+        const feeTag = m.est_rt_fee_usd > 0 ? ` (est $${Number(m.est_rt_fee_usd).toFixed(2)})` : "";
+        feeBeEl.textContent = `Fee breakeven: ${beTxt}${feeTag} · ${feeOn ? "Net PnL/TSL" : "Gross"} · Emerg SL: ${emerg > 0 ? "-" + emerg + "%" : "OFF"} · Cut: ${cutM}m`;
+      }
+    }
     if (optHasActiveOpenCycle(snap)) {
       if (on) {
         const lockTxt = minLock <= 0.001 ? "cost-to-cost" : `locks +${minLock}% min`;
@@ -7582,6 +7827,27 @@
     const tr = trRaw !== "" && trRaw !== undefined ? Math.max(0.5, Number(trRaw)) : 5;
     const effAct = Math.max(act, tr);
     const minLock = Math.max(0, effAct - tr);
+    // Live Fee-Breakeven ROE% Guard Warning (especially critical on 50x–200x perpetual futures!)
+    const feeBeEl = document.getElementById("optFeeBeHint");
+    const isFut = optIsFuture(state.opt.strategyType || "straddle");
+    const lev = isFut ? Math.max(1, Number(state.opt.leverage || 100)) : 1;
+    const estBeRoe = isFut
+      ? (0.118 * lev)
+      : (typeof m.breakeven_fee_pct === "number" && m.breakeven_fee_pct > 0 ? m.breakeven_fee_pct : 0);
+    if (feeBeEl) {
+      const feeOn = document.getElementById("optFeeAdjustPnl") ? !!document.getElementById("optFeeAdjustPnl").checked : true;
+      const emerg = Math.max(0, Number(document.getElementById("optEmergencySlPct")?.value ?? 60));
+      const cutM = Math.max(15, Math.round(Number(document.getElementById("optExpiryCutoffMins")?.value ?? 120)));
+      const beTxt = isFut
+        ? `~${estBeRoe.toFixed(1)}% ROE @ ${lev}x`
+        : (estBeRoe > 0 ? `~${estBeRoe.toFixed(1)}%` : "0.118% RT × lev");
+      if (on && isFut && tr < estBeRoe) {
+        feeBeEl.innerHTML = `<span class="opt-fee-warn">⚠ TSL Drop ${tr}% &lt; ${estBeRoe.toFixed(1)}% fee breakeven @ ${lev}x!</span> · Emerg SL: ${emerg > 0 ? "-" + emerg + "%" : "OFF"} · Cut: ${cutM}m`;
+      } else {
+        const feeTag = m.est_rt_fee_usd > 0 ? ` (est $${Number(m.est_rt_fee_usd).toFixed(2)})` : "";
+        feeBeEl.textContent = `Fee breakeven: ${beTxt}${feeTag} · ${feeOn ? "Net PnL/TSL" : "Gross"} · Emerg SL: ${emerg > 0 ? "-" + emerg + "%" : "OFF"} · Cut: ${cutM}m`;
+      }
+    }
     const pk = Number(m.peak_pnl_pct || 0);
     const tslBadge = document.getElementById("optRunTslBadge");
     const tslHint = document.getElementById("optRunTslHint");

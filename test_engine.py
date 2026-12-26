@@ -2581,7 +2581,7 @@ def test_model_analysis_isolation():
         px += 10.0 if (i % 3 == 0) else -6.0
         candles.append({"time": base_t + i * 900, "open": px, "high": px + 25.0, "low": px - 25.0, "close": px + 5.0, "volume": 100.0})
 
-    for mdl in ("sfc3", "breakout", "supertrend"):
+    for mdl in ("sfc3", "breakout", "supertrend", "avwap"):
         res_m = TerminalHandler._run_model_analysis(None, mdl, candles, {})
         assert res_m.get("model") == mdl, f"Expected analysis model {mdl}, got {res_m.get('model')}"
         for bucket in ("live", "in_process", "concluded"):
@@ -2993,12 +2993,232 @@ def test_cross_strategy_lock():
     print("  OK Cross-Strategy Symbol Lock (lock/allow_both, F3↔F4 blocking, 5:31 PM resume, auto re-enter, open pos, resolve) verified.")
 
 
+def test_options_p0_safety_fixes():
+    import datetime as _dt
+    from options_strategy import OptionsSpreadStrategyManager
+
+    # 1. Fee-adjusted PnL & TSL floor on 150x perpetual future (breakeven ~17.7% ROE)
+    now_ts = [_dt.datetime(2026, 12, 26, 10, 0, 0, tzinfo=_dt.timezone.utc).timestamp()]
+    fut_px = [50000.0]
+    orders = []
+
+    def q_fut(sym):
+        return {
+            "best_bid": fut_px[0],
+            "best_ask": fut_px[0],
+            "close": fut_px[0],
+            "mark_price": fut_px[0],
+            "spot_price": fut_px[0],
+        }
+
+    def place_fut(mode, sym, side, size, price=None, reduce_only=False):
+        orders.append({"sym": sym, "side": side, "size": size, "reduce_only": reduce_only})
+        return {"success": True, "fill_price": fut_px[0], "order_id": f"F-{len(orders)}"}
+
+    mgr = OptionsSpreadStrategyManager(
+        get_quote_fn=q_fut,
+        get_available_balance_fn=lambda _m: 100.0,
+        place_market_order_fn=place_fut,
+        get_spot_price_fn=lambda _u: fut_px[0],
+        now_fn=lambda: now_ts[0],
+    )
+    snap = mgr.start({
+        "mode": "paper",
+        "underlying": "BTC",
+        "strategy_type": "long_future",
+        "future_symbol": "BTCUSD",
+        "side": "buy",
+        "leverage": 150,
+        "contract_value": 0.001,
+        "taker_commission_rate": 0.0005,
+        "fee_buffer_pct": 2.0,
+        "fee_adjust_pnl": True,
+        "max_tranches": 1,
+        "tp_mode": "pct",
+        "tp_value": 100.0,
+        "sl_mode": "pct",
+        "sl_value": 50.0,
+        "tsl_enabled": True,
+        "tsl_activate_pct": 10.0,
+        "tsl_trail_pct": 9.0,
+        "auto_reenter": False,
+    })
+    assert snap["success"] and snap["metrics"]["fee_adjust_active"] is True
+    assert 17.0 <= snap["metrics"]["breakeven_fee_pct"] <= 18.5, snap["metrics"]
+
+    # Move BTC +0.08% (+12% GROSS ROE, still NEGATIVE net after 17.7% fee breakeven!)
+    fut_px[0] = 50040.0
+    s_neg = mgr.tick()
+    assert s_neg["metrics"]["gross_pnl_usd"] > 0.0
+    assert s_neg["metrics"]["combined_pnl_usd"] < 0.0, "Net PnL must be negative below fee breakeven!"
+    assert s_neg["metrics"]["tsl_active"] is False, "TSL must NOT falsely arm on gross +12% when fee breakeven is ~17.7%!"
+
+    # Move BTC +0.20% (+30% GROSS ROE -> ~+12.3% NET ROE >= 10% arm threshold!)
+    fut_px[0] = 50100.0
+    s_arm = mgr.tick()
+    assert s_arm["metrics"]["combined_pnl_pct"] >= 10.0
+    assert s_arm["metrics"]["tsl_active"] is True, "TSL should arm once NET ROE crosses threshold!"
+
+    # 2. Short-option posted-margin ROE% denominator (prevents raw-premium ROE% overstatement)
+    opt_px = [1000.0]
+
+    def q_opt(sym):
+        return {
+            "best_bid": opt_px[0],
+            "best_ask": opt_px[0],
+            "close": opt_px[0],
+            "mark_price": opt_px[0],
+            "spot_price": 50000.0,
+        }
+
+    def place_opt(mode, sym, side, size, price=None, reduce_only=False):
+        return {"success": True, "fill_price": opt_px[0], "order_id": "O-1"}
+
+    mgr_o = OptionsSpreadStrategyManager(
+        get_quote_fn=q_opt,
+        get_available_balance_fn=lambda _m: 500.0,
+        place_market_order_fn=place_opt,
+        get_spot_price_fn=lambda _u: 50000.0,
+        now_fn=lambda: now_ts[0],
+    )
+    so = mgr_o.start({
+        "mode": "paper",
+        "underlying": "BTC",
+        "strategy_type": "straddle",
+        "side": "sell",
+        "call_symbol": "C-BTC-50000-020127",
+        "put_symbol": "P-BTC-50000-020127",
+        "settlement_time": "2027-01-02T12:00:00Z",
+        "leverage": 100,
+        "contract_value": 0.001,
+        "fee_buffer_pct": 2.0,
+        "short_option_margin_roe": True,
+        "max_tranches": 1,
+        "tp_mode": "pct",
+        "tp_value": 90.0,
+        "sl_mode": "pct",
+        "sl_value": 90.0,
+        "auto_reenter": False,
+    })
+    assert so["metrics"]["short_option_margin_roe_active"] is True
+    # Margin per lot = 2 * 50000 * 0.001 / 100 + 2.0 = $3.00 (larger than raw premium $2.00)
+    assert so["metrics"]["total_entry_cost"] > so["metrics"]["total_lots"] * 2.0, so["metrics"]
+
+    # 3. Emergency SL kill-switch while entries_complete == False (prevents runaway -165% drawdown)
+    fut2 = [50000.0]
+    mgr_e = OptionsSpreadStrategyManager(
+        get_quote_fn=lambda _s: {"best_bid": fut2[0], "best_ask": fut2[0], "close": fut2[0], "mark_price": fut2[0], "spot_price": fut2[0]},
+        get_available_balance_fn=lambda _m: 100.0,
+        place_market_order_fn=lambda mode, sym, side, size, price=None, reduce_only=False: {"success": True, "fill_price": fut2[0], "order_id": "E-1"},
+        get_spot_price_fn=lambda _u: fut2[0],
+        now_fn=lambda: now_ts[0],
+    )
+    se = mgr_e.start({
+        "mode": "paper",
+        "underlying": "BTC",
+        "strategy_type": "long_future",
+        "future_symbol": "BTCUSD",
+        "side": "buy",
+        "leverage": 10,
+        "contract_value": 0.001,
+        "fee_buffer_pct": 0.0,
+        "max_tranches": 3,
+        "ladder_step_pct": 10.0,  # T2 won't trigger until -10% drop (=-100% ROE)
+        "sl_mode": "pct",
+        "sl_value": 25.0,
+        "emergency_sl_pct": 60.0,
+        "auto_reenter": True,  # Must NOT auto-reenter on emergency kill-switch!
+    })
+    assert se["entries_complete"] is False
+    # Normal -20% ROE pullback (-2% price) must NOT trip emergency SL
+    fut2[0] = 49000.0
+    se_mid = mgr_e.tick()
+    assert se_mid["running"] is True and se_mid["status"] == "LADDERING"
+    # Runaway -65% ROE drop (-6.5% price) MUST trip emergency SL and STOP (allow_reenter=False)
+    fut2[0] = 46750.0
+    se_em = mgr_e.tick()
+    assert se_em["status"] == "EXITED_SL" and se_em["running"] is False
+    assert any("EMERGENCY SL HIT" in l["message"] for l in se_em["logs"])
+
+    # 4. 2-hour expiry_cutoff_mins blocks BOTH Tranche 1 AND laddering of existing tranches
+    now_cut = _dt.datetime(2026, 12, 26, 11, 0, 0, tzinfo=_dt.timezone.utc).timestamp()  # 60 min before 12:00Z expiry
+    mgr_c = OptionsSpreadStrategyManager(
+        get_quote_fn=lambda _s: {"best_bid": 500.0, "best_ask": 500.0, "close": 500.0, "mark_price": 500.0, "spot_price": 50000.0},
+        get_available_balance_fn=lambda _m: 500.0,
+        place_market_order_fn=lambda mode, sym, side, size, price=None, reduce_only=False: {"success": True, "fill_price": 500.0, "order_id": "C-1"},
+        get_spot_price_fn=lambda _u: 50000.0,
+        now_fn=lambda: now_cut,
+    )
+    sc = mgr_c.start({
+        "mode": "paper",
+        "underlying": "BTC",
+        "strategy_type": "straddle",
+        "side": "sell",
+        "call_symbol": "C-BTC-50000-261226",
+        "put_symbol": "P-BTC-50000-261226",
+        "settlement_time": "2026-12-26T12:00:00Z",
+        "fee_buffer_pct": 0.0,
+        "expiry_cutoff_mins": 120,
+        "auto_resume_next_session": False,
+    })
+    assert sc["running"] is False and any(l["event"] == "EXPIRY_CUTOFF" for l in sc["logs"])
+
+    print("  OK options_strategy P0 safety fixes (fee-adjusted PnL/TSL, short-option margin ROE%, emergency SL kill-switch, 2h expiry cutoff) verified.")
+
+
+def test_avwap_reclaim_engine():
+    import json
+    import os
+    from avwap_engine import AvwapConfig, AvwapReclaimScanner, compute_anchored_vwap
+
+    # 1. Warm-up empty handling
+    scanner = AvwapReclaimScanner(AvwapConfig())
+    empty = scanner.scan([{"time": 1700000000 + i * 3600, "open": 100, "high": 101, "low": 99, "close": 100, "volume": 10} for i in range(50)])
+    assert empty["model"] == "avwap" and len(empty["live"]) == 0 and len(empty["concluded"]) == 0
+
+    # 2. UTC Daily & Weekly anchor reset checks
+    day0 = 1766016000  # 2025-12-18 00:00 UTC (Thursday)
+    T = [day0, day0 + 3600, day0 + 86400, day0 + 86400 * 5]  # +1d, +5d (next Tuesday -> weekly reset)
+    H = [101.0, 102.0, 201.0, 301.0]
+    L = [99.0, 100.0, 199.0, 299.0]
+    C = [100.0, 101.0, 200.0, 300.0]
+    V = [10.0, 10.0, 10.0, 10.0]
+    vw_d, rst_d = compute_anchored_vwap(H, L, C, V, T, "daily")
+    assert rst_d == [True, False, True, True]
+    assert abs(vw_d[2] - 200.0) < 1e-6, vw_d
+    _, rst_w = compute_anchored_vwap(H, L, C, V, T, "weekly")
+    assert rst_w == [True, False, False, True], rst_w
+
+    # 3. Real Delta India 1h smoke test (positive net PF across 3/3 assets!)
+    cache_path = "/Users/vaibhav/.gemini/antigravity/brain/5037c87d-0427-4403-beaf-21c385d4e859/scratch/delta_candles_cache.json"
+    if os.path.exists(cache_path):
+        cache = json.load(open(cache_path))
+        cfg = AvwapConfig()
+        sc = AvwapReclaimScanner(cfg)
+        wins_n = 0
+        for sym in ("BTCUSD", "ETHUSD", "SOLUSD"):
+            bars = cache["candles"][sym]["1h"]
+            res = sc.scan(bars, resolution="1h")
+            sm = res["summary"]
+            print(f"    [CACHE] AVWAP {sym} 1h: N={sm['completed_total']} WR_N={sm['win_rate_net']}% PF_N={sm['profit_factor_net']} Net={sm['net_return_pct']}% Skip={sm['skipped_fee_gate']}")
+            assert res["model"] == "avwap"
+            assert sm["completed_total"] >= 10, f"Too few trades on {sym} 1h: {sm}"
+            assert sm["profit_factor_net"] > 1.0, f"Expected positive net PF on {sym} 1h, got {sm}"
+            wins_n += 1
+        assert wins_n == 3
+        print("  OK AVWAP Reclaim engine (warm-up, daily/weekly anchor resets, 3/3 positive net PF on real BTC/ETH/SOL 1h) verified.")
+    else:
+        print("  OK AVWAP Reclaim engine (warm-up & anchor resets) verified (cache skipped).")
+
+
 if __name__ == "__main__":
     test_sfc_3_base_long_short_and_rr()
     test_flexible_n_candle_range_breakout()
     test_model_analysis_isolation()
     test_supertrend_ema200_adx_engine()
+    test_avwap_reclaim_engine()
     test_options_straddle_strangle_strategy()
+    test_options_p0_safety_fixes()
     test_options_paused_session_side_change_and_531pm_auto_start()
     test_options_expiry_cutoff_and_entry_halted_531pm_auto_resume()
     test_options_active_cycle_reenter_side_override()

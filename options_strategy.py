@@ -191,7 +191,7 @@ def _normalize_rule_field(key: str, val: Any) -> Tuple[bool, Any]:
         return True, ("pnl" if str(val).strip().lower() == "pnl" else "pct")
     if key == "price_source":
         return True, ("ltp" if str(val).strip().lower() == "ltp" else "bid_ask")
-    if key in ("tsl_enabled", "auto_resume_next_session"):
+    if key in ("tsl_enabled", "auto_resume_next_session", "fee_adjust_pnl", "short_option_margin_roe"):
         if isinstance(val, str):
             return True, val.strip().lower() in ("1", "true", "yes", "on")
         return True, bool(val)
@@ -210,6 +210,10 @@ def _normalize_rule_field(key: str, val: Any) -> Tuple[bool, Any]:
             return True, max(0.5, min(100.0, float(val)))
         if key == "max_session_sls":
             return True, max(0, min(20, int(round(float(val)))))
+        if key == "expiry_cutoff_mins":
+            return True, max(15, min(360, int(round(float(val)))))
+        if key == "emergency_sl_pct":
+            return True, max(0.0, min(200.0, float(val)))
     except (TypeError, ValueError):
         return False, None
     return False, None
@@ -263,6 +267,10 @@ class OptionsStrategyConfig:
     tsl_trail_pct: float = 5.0           # Pullback % behind Peak Profit % to trigger Trailing SL exit
     max_session_sls: int = 0             # Max Stop Losses allowed per 5:30 PM–5:30 PM IST BTC session (0 = Unlimited)
     auto_resume_next_session: bool = True  # Auto-start fresh next session at 5:31 PM IST after hitting max_session_sls
+    fee_adjust_pnl: bool = True          # Deduct estimated Delta India RT taker fee + 18% GST from live PnL & TSL floor
+    short_option_margin_roe: bool = True # Use posted short-option margin as ROE% denominator instead of raw premium
+    expiry_cutoff_mins: int = 120        # Safety cutoff (min) before expiry: blocks T1, laddering & re-entry (15..360)
+    emergency_sl_pct: float = 60.0       # Hard max-loss kill-switch active EVEN while entries_complete=False (0 = Off)
     next_rules: Dict[str, Any] = field(default_factory=dict)  # Queued rule overrides for upcoming cycle only
 
     def resolved_upcoming_rules(self) -> Dict[str, Any]:
@@ -445,6 +453,10 @@ class OptionsStrategyConfig:
         cfg.tsl_activate_pct = max(0.0, min(500.0, float(cfg.tsl_activate_pct)))
         cfg.tsl_trail_pct = max(0.5, min(100.0, float(cfg.tsl_trail_pct)))
         cfg.max_session_sls = max(0, min(20, int(cfg.max_session_sls or 0)))
+        cfg.expiry_cutoff_mins = max(15, min(360, int(round(float(cfg.expiry_cutoff_mins if cfg.expiry_cutoff_mins is not None else 120)))))
+        cfg.emergency_sl_pct = max(0.0, min(200.0, float(cfg.emergency_sl_pct if cfg.emergency_sl_pct is not None else 60.0)))
+        cfg.fee_adjust_pnl = bool(cfg.fee_adjust_pnl)
+        cfg.short_option_margin_roe = bool(cfg.short_option_margin_roe)
         raw_nr = data.get("next_rules")
         parsed_nr: Dict[str, Any] = {}
         if isinstance(raw_nr, dict):
@@ -495,6 +507,10 @@ class OptionsStrategyConfig:
             "tsl_trail_pct": self.tsl_trail_pct,
             "max_session_sls": self.max_session_sls,
             "auto_resume_next_session": self.auto_resume_next_session,
+            "fee_adjust_pnl": self.fee_adjust_pnl,
+            "short_option_margin_roe": self.short_option_margin_roe,
+            "expiry_cutoff_mins": self.expiry_cutoff_mins,
+            "emergency_sl_pct": self.emergency_sl_pct,
             "next_rules": dict(self.next_rules),
         }
 
@@ -759,6 +775,31 @@ class OptionsSpreadStrategyManager:
                                 self.status = "STOPPED"
                                 self._clear_session_resume_locked()
                                 changes.append("Scheduled 5:31 PM IST auto-start cancelled")
+
+                # Global P0 Risk Safety Guardrails (apply immediately across current & upcoming cycles)
+                if "fee_adjust_pnl" in body and body["fee_adjust_pnl"] is not None:
+                    ok, new_fa = _normalize_rule_field("fee_adjust_pnl", body["fee_adjust_pnl"])
+                    if ok and new_fa != cfg.fee_adjust_pnl:
+                        cfg.fee_adjust_pnl = new_fa
+                        changes.append(f"Fee-Adjusted PnL/TSL {'ON' if new_fa else 'OFF'}")
+
+                if "short_option_margin_roe" in body and body["short_option_margin_roe"] is not None:
+                    ok, new_sm = _normalize_rule_field("short_option_margin_roe", body["short_option_margin_roe"])
+                    if ok and new_sm != cfg.short_option_margin_roe:
+                        cfg.short_option_margin_roe = new_sm
+                        changes.append(f"Short-Option Margin ROE% {'ON' if new_sm else 'OFF'}")
+
+                if "expiry_cutoff_mins" in body and body["expiry_cutoff_mins"] not in (None, ""):
+                    ok, new_ec = _normalize_rule_field("expiry_cutoff_mins", body["expiry_cutoff_mins"])
+                    if ok and new_ec != cfg.expiry_cutoff_mins:
+                        cfg.expiry_cutoff_mins = new_ec
+                        changes.append(f"Expiry Cutoff {new_ec}m")
+
+                if "emergency_sl_pct" in body and body["emergency_sl_pct"] not in (None, ""):
+                    ok, new_esl = _normalize_rule_field("emergency_sl_pct", body["emergency_sl_pct"])
+                    if ok and abs(float(new_esl) - float(cfg.emergency_sl_pct)) > 1e-9:
+                        cfg.emergency_sl_pct = new_esl
+                        changes.append(f"Emergency SL {'OFF' if new_esl <= 0 else f'-{new_esl:g}%'}")
 
                 # Pre-process TP/SL modes so value unit formatting matches the target scope's mode
                 ordered_rule_keys = (
@@ -1301,6 +1342,40 @@ class OptionsSpreadStrategyManager:
             return round(prev_px * (1.0 - step), 4)
         return round(prev_px * (1.0 + step), 4)
 
+    def _estimate_position_rt_fee_usd(
+        self,
+        cfg: OptionsStrategyConfig,
+        total_lots: int,
+        avg_entry: float,
+        q: Dict[str, Any],
+        recorded_fee_sum: float = 0.0,
+    ) -> float:
+        """Estimate Delta Exchange India round-trip taker commission + 18% GST for the open position."""
+        if cfg.fee_buffer_pct <= 0.0 or total_lots <= 0:
+            return 0.0
+        cv = float(cfg.contract_value or 0.0)
+        if cfg.is_future:
+            rate = float(cfg.taker_commission_rate) if float(cfg.taker_commission_rate or 0.0) > 0.0 else 0.0005
+            ref_px = avg_entry if avg_entry > 0 else float(q.get("combined_entry_px") or q.get("spot_price") or 0.0)
+            if ref_px > 0 and cv > 0:
+                return round(rate * 2.0 * ref_px * cv * 1.18 * float(total_lots), 6)
+            return round(recorded_fee_sum, 6)
+        spot = float(q.get("spot_price") or max(cfg.call_strike, cfg.put_strike, 0.0))
+        eff_rate = max(float(cfg.taker_commission_rate or 0.0), 0.00015) * 2.0
+        est_comm = 0.0
+        for active, px_key in ((cfg.has_call, "call_entry_px"), (cfg.has_put, "put_entry_px")):
+            if not active:
+                continue
+            leg_px = max(0.0, float(q.get(px_key) or 0.0))
+            if leg_px <= 0.0 and avg_entry > 0.0:
+                leg_px = avg_entry / float(max(1, cfg.leg_count))
+            leg_prem = leg_px * cv
+            notional_fee = eff_rate * spot * cv
+            cap_fee = (0.20 * leg_prem) if leg_prem > 0.0 else notional_fee
+            est_comm += min(notional_fee, cap_fee) * 1.18
+        calc = est_comm * float(total_lots)
+        return round(calc if calc > 0.0 else recorded_fee_sum, 6)
+
     def _compute_metrics_locked(self) -> Dict[str, Any]:
         cfg = self.config
         if not cfg:
@@ -1313,6 +1388,14 @@ class OptionsSpreadStrategyManager:
                 "total_entry_cost": 0.0,
                 "combined_pnl_usd": 0.0,
                 "combined_pnl_pct": 0.0,
+                "gross_pnl_usd": 0.0,
+                "est_rt_fee_usd": 0.0,
+                "fee_adjust_active": False,
+                "breakeven_fee_pct": 0.0,
+                "total_margin_usd": 0.0,
+                "margin_roe_pct": 0.0,
+                "emergency_sl_pct": 0.0,
+                "expiry_cutoff_mins": 120,
                 "next_tranche_trigger": None,
                 "sl_enabled": False,
                 "tp_enabled": False,
@@ -1327,26 +1410,56 @@ class OptionsSpreadStrategyManager:
         total_lots = sum(int(t["lots"]) for t in self.tranches)
         total_cost = sum(float(t["lots"]) * float(t["combined_entry_px"]) * cv / cost_div for t in self.tranches)
         avg_entry = (sum(float(t["lots"]) * float(t["combined_entry_px"]) for t in self.tranches) / total_lots) if total_lots > 0 else 0.0
+        recorded_fee_sum = sum(float(t.get("est_rt_fee_usd") or 0.0) for t in self.tranches)
+        fallback_lot_margin = self._cost_per_spread_lot(cfg, q) if (q.get("combined_entry_px") or 0) > 0 else 0.0
+        total_margin_usd = sum(
+            float(t["margin_cost_usd"])
+            if t.get("margin_cost_usd") not in (None, "")
+            else (
+                (float(t["lots"]) * float(t["combined_entry_px"]) * cv / cost_div)
+                if cfg.is_future or cfg.side == "buy"
+                else (float(t["lots"]) * max(fallback_lot_margin, float(t["combined_entry_px"]) * cv))
+            )
+            for t in self.tranches
+        )
+        use_short_opt_margin_basis = bool(
+            (not cfg.is_future)
+            and cfg.side == "sell"
+            and cfg.short_option_margin_roe
+            and cfg.fee_buffer_pct > 0.0
+            and total_margin_usd > 0.0
+        )
+        eff_cost_basis = total_margin_usd if use_short_opt_margin_basis else total_cost
+        fee_adj_active = bool(cfg.fee_adjust_pnl and cfg.fee_buffer_pct > 0.0 and total_lots > 0)
+        est_rt_fee_usd = self._estimate_position_rt_fee_usd(cfg, total_lots, avg_entry, q, recorded_fee_sum) if (cfg.fee_buffer_pct > 0.0 and total_lots > 0) else 0.0
 
         enriched_tranches: List[Dict[str, Any]] = []
         for t in self.tranches:
             t_lots = int(t["lots"])
             t_ent = float(t["combined_entry_px"])
             t_cost = t_lots * t_ent * cv / cost_div
+            t_margin = float(t["margin_cost_usd"]) if t.get("margin_cost_usd") not in (None, "") else (t_lots * max(fallback_lot_margin, t_ent * cv) if (not cfg.is_future and cfg.side == "sell") else t_cost)
+            t_basis = t_margin if use_short_opt_margin_basis and t_margin > 0 else t_cost
+            t_fee = (est_rt_fee_usd * (float(t_lots) / float(total_lots))) if (fee_adj_active and total_lots > 0) else 0.0
             if live_comb > 0:
                 if cfg.side == "buy":
-                    t_pnl = (live_comb - t_ent) * t_lots * cv
+                    t_gross_pnl = (live_comb - t_ent) * t_lots * cv
                 else:
-                    t_pnl = (t_ent - live_comb) * t_lots * cv
-                t_pct = (t_pnl / t_cost * 100.0) if t_cost > 0 else 0.0
+                    t_gross_pnl = (t_ent - live_comb) * t_lots * cv
+                t_pnl = (t_gross_pnl - t_fee) if fee_adj_active else t_gross_pnl
+                t_pct = (t_pnl / t_basis * 100.0) if t_basis > 0 else 0.0
             else:
+                t_gross_pnl = 0.0
                 t_pnl = 0.0
                 t_pct = 0.0
             enriched_tranches.append(
                 {
                     **t,
                     "live_combined_px": round(live_comb, 4),
-                    "cost_usd": round(t_cost, 4),
+                    "cost_usd": round(t_basis, 4),
+                    "margin_cost_usd": round(t_margin, 4),
+                    "est_rt_fee_usd": round(t_fee, 4),
+                    "gross_pnl_usd": round(t_gross_pnl, 4),
                     "pnl_usd": round(t_pnl, 4),
                     "pnl_pct": round(t_pct, 2),
                 }
@@ -1354,13 +1467,17 @@ class OptionsSpreadStrategyManager:
 
         if total_lots > 0 and live_comb > 0:
             if cfg.side == "buy":
-                comb_pnl = (live_comb - avg_entry) * total_lots * cv
+                gross_pnl = (live_comb - avg_entry) * total_lots * cv
             else:
-                comb_pnl = (avg_entry - live_comb) * total_lots * cv
-            comb_pct = (comb_pnl / total_cost * 100.0) if total_cost > 0 else 0.0
+                gross_pnl = (avg_entry - live_comb) * total_lots * cv
+            comb_pnl = (gross_pnl - est_rt_fee_usd) if fee_adj_active else gross_pnl
+            comb_pct = (comb_pnl / eff_cost_basis * 100.0) if eff_cost_basis > 0 else 0.0
         else:
+            gross_pnl = 0.0
             comb_pnl = 0.0
             comb_pct = 0.0
+        breakeven_fee_pct = round((est_rt_fee_usd / eff_cost_basis * 100.0), 2) if (eff_cost_basis > 0 and est_rt_fee_usd > 0) else 0.0
+        margin_roe_pct = round((comb_pnl / total_margin_usd * 100.0), 2) if total_margin_usd > 0 else 0.0
 
         # Compute Strategy-Level Greeks (per 1 underlying unit AND scaled for open position lots * contract_value)
         if cfg.is_future:
@@ -1416,16 +1533,18 @@ class OptionsSpreadStrategyManager:
             else:
                 greeks_out = {"available": False}
 
-        tp_px, sl_px = self._compute_target_sl_spreads(cfg, avg_entry, total_lots, cv)
+        fee_px_offset = (est_rt_fee_usd / (float(total_lots) * float(cv))) if (fee_adj_active and total_lots > 0 and cv > 0) else 0.0
+        tp_px, sl_px = self._compute_target_sl_spreads(cfg, avg_entry, total_lots, cv, cost_basis_usd=eff_cost_basis, fee_px_offset=fee_px_offset)
         tsl_spread_px: Optional[float] = None
         tsl_locked_usd: Optional[float] = None
         if total_lots > 0 and avg_entry > 0 and cfg.tsl_enabled and self.tsl_active and self.trailing_sl_pnl_pct is not None:
-            move_frac = (self.trailing_sl_pnl_pct / 100.0) / cost_div
+            locked_usd = eff_cost_basis * (self.trailing_sl_pnl_pct / 100.0)
+            req_px_delta = (locked_usd / (float(total_lots) * float(cv))) + fee_px_offset
             if cfg.side == "buy":
-                tsl_spread_px = round(max(0.0, avg_entry * (1.0 + move_frac)), 2)
+                tsl_spread_px = round(max(0.0, avg_entry + req_px_delta), 2)
             else:
-                tsl_spread_px = round(max(0.0, avg_entry * (1.0 - move_frac)), 2)
-            tsl_locked_usd = round(total_cost * (self.trailing_sl_pnl_pct / 100.0), 4)
+                tsl_spread_px = round(max(0.0, avg_entry - req_px_delta), 2)
+            tsl_locked_usd = round(locked_usd, 4)
 
         tsl_valid_active = bool(
             cfg.tsl_enabled
@@ -1435,7 +1554,7 @@ class OptionsSpreadStrategyManager:
             and self.trailing_sl_pnl_pct >= 0.0
         )
         sl_trailed_active, eff_sl_pnl_pct, eff_sl_spread_px, eff_sl_loss_usd = self._compute_phase1_trailed_sl_locked(
-            cfg, avg_entry, total_lots, total_cost, tsl_valid_active
+            cfg, avg_entry, total_lots, eff_cost_basis, tsl_valid_active, fee_px_offset=fee_px_offset
         )
         return {
             "leg_count": cfg.leg_count,
@@ -1449,7 +1568,16 @@ class OptionsSpreadStrategyManager:
             "price_source": cfg.price_source,
             "entry_px_basis": "LTP" if cfg.price_source == "ltp" else ("ASK" if cfg.side == "buy" else "BID"),
             "exit_px_basis": "LTP" if cfg.price_source == "ltp" else ("BID" if cfg.side == "buy" else "ASK"),
-            "total_entry_cost": round(total_cost, 4),
+            "total_entry_cost": round(eff_cost_basis, 4),
+            "total_margin_usd": round(total_margin_usd, 4),
+            "margin_roe_pct": margin_roe_pct,
+            "gross_pnl_usd": round(gross_pnl, 4),
+            "est_rt_fee_usd": round(est_rt_fee_usd, 4),
+            "fee_adjust_active": fee_adj_active,
+            "short_option_margin_roe_active": use_short_opt_margin_basis,
+            "breakeven_fee_pct": breakeven_fee_pct,
+            "emergency_sl_pct": cfg.emergency_sl_pct,
+            "expiry_cutoff_mins": cfg.expiry_cutoff_mins,
             "combined_pnl_usd": round(comb_pnl, 4),
             "combined_pnl_pct": round(comb_pct, 2),
             "target_spread_px": tp_px,
@@ -1479,6 +1607,7 @@ class OptionsSpreadStrategyManager:
         total_lots: int,
         total_cost: float,
         tsl_valid_active: bool,
+        fee_px_offset: float = 0.0,
     ) -> Tuple[bool, Optional[float], Optional[float], Optional[float]]:
         """Phase 1 continuous SL trail: shifts regular SL upward 1:1 with peak_pnl_pct from 0% up to eff_act%."""
         if not cfg.tsl_enabled or tsl_valid_active or cfg.sl_value <= 0 or total_lots <= 0 or avg_entry <= 0 or total_cost <= 0:
@@ -1489,16 +1618,22 @@ class OptionsSpreadStrategyManager:
         if base_sl_pct <= 0.0:
             return False, None, None, None
         eff_sl_pnl_pct = round(min(0.0, -base_sl_pct + float(self.peak_pnl_pct)), 4)
-        move_frac = (eff_sl_pnl_pct / 100.0) / self._cost_divisor(cfg)
+        eff_sl_loss_usd = total_cost * (eff_sl_pnl_pct / 100.0)
+        px_delta = (eff_sl_loss_usd / (float(total_lots) * float(cfg.contract_value))) + fee_px_offset
         if cfg.side == "buy":
-            eff_sl_spread_px = round(max(0.0, avg_entry * (1.0 + move_frac)), 2)
+            eff_sl_spread_px = round(max(0.0, avg_entry + px_delta), 2)
         else:
-            eff_sl_spread_px = round(max(0.0, avg_entry * (1.0 - move_frac)), 2)
-        eff_sl_loss_usd = round(total_cost * (eff_sl_pnl_pct / 100.0), 4)
-        return True, eff_sl_pnl_pct, eff_sl_spread_px, eff_sl_loss_usd
+            eff_sl_spread_px = round(max(0.0, avg_entry - px_delta), 2)
+        return True, eff_sl_pnl_pct, eff_sl_spread_px, round(eff_sl_loss_usd, 4)
 
     def _compute_target_sl_spreads(
-        self, cfg: OptionsStrategyConfig, avg_entry: float, total_lots: int, cv: float
+        self,
+        cfg: OptionsStrategyConfig,
+        avg_entry: float,
+        total_lots: int,
+        cv: float,
+        cost_basis_usd: Optional[float] = None,
+        fee_px_offset: float = 0.0,
     ) -> Tuple[Optional[float], Optional[float]]:
         if avg_entry <= 0 or total_lots <= 0 or cv <= 0:
             return None, None
@@ -1506,25 +1641,16 @@ class OptionsSpreadStrategyManager:
         sl_px: Optional[float] = None
         denom = float(total_lots) * float(cv)
         cost_div = self._cost_divisor(cfg)
+        basis = float(cost_basis_usd) if (cost_basis_usd is not None and cost_basis_usd > 0) else (avg_entry * denom / cost_div)
         if cfg.tp_value > 0:
-            tp_frac = (cfg.tp_value / 100.0) / cost_div
-            if cfg.side == "buy":
-                tp_px = avg_entry * (1.0 + tp_frac) if cfg.tp_mode == "pct" else avg_entry + (cfg.tp_value / denom)
-            else:
-                tp_px = max(
-                    0.0,
-                    avg_entry * (1.0 - tp_frac) if cfg.tp_mode == "pct" else avg_entry - (cfg.tp_value / denom),
-                )
+            tp_usd = (basis * (cfg.tp_value / 100.0)) if cfg.tp_mode == "pct" else float(cfg.tp_value)
+            tp_delta = (tp_usd / denom) + fee_px_offset
+            tp_px = (avg_entry + tp_delta) if cfg.side == "buy" else max(0.0, avg_entry - tp_delta)
             tp_px = round(tp_px, 2)
         if cfg.sl_value > 0:
-            sl_frac = (cfg.sl_value / 100.0) / cost_div
-            if cfg.side == "buy":
-                sl_px = max(
-                    0.0,
-                    avg_entry * (1.0 - sl_frac) if cfg.sl_mode == "pct" else avg_entry - (cfg.sl_value / denom),
-                )
-            else:
-                sl_px = avg_entry * (1.0 + sl_frac) if cfg.sl_mode == "pct" else avg_entry + (cfg.sl_value / denom)
+            sl_usd = (basis * (cfg.sl_value / 100.0)) if cfg.sl_mode == "pct" else float(cfg.sl_value)
+            sl_delta = (sl_usd / denom) - fee_px_offset
+            sl_px = max(0.0, avg_entry - sl_delta) if cfg.side == "buy" else (avg_entry + sl_delta)
             sl_px = round(sl_px, 2)
         return tp_px, sl_px
 
@@ -1741,19 +1867,30 @@ class OptionsSpreadStrategyManager:
             self._save_state_locked()
             return False
 
-        # Pre-flight Guard 1: Never open a brand-new Tranche 1 within 15 minutes of contract settlement (illiquid expiry book!)
-        if len(self.tranches) == 0 and cfg.settlement_time:
+        # Pre-flight Guard 1: Expiry gamma safety cutoff (blocks T1 AND laddering within expiry_cutoff_mins of settlement)
+        if (not cfg.is_future) and cfg.settlement_time:
             exp_info = classify_expiry_bucket(
                 cfg.settlement_time,
                 now_utc=datetime.datetime.utcfromtimestamp(self._now()),
             )
-            if float(exp_info.get("dte_hours", 99.0)) < 0.25:
+            cutoff_mins = max(15, int(cfg.expiry_cutoff_mins or 120))
+            cutoff_hrs = float(cutoff_mins) / 60.0
+            if float(exp_info.get("dte_hours", 99.0)) < cutoff_hrs:
                 mins_left = int(round(float(exp_info.get("dte_hours", 0.0)) * 60))
-                if cfg.auto_resume_next_session:
+                if len(self.tranches) >= 1:
+                    self.entries_complete = True
+                    self.entries_complete_reason = "EXPIRY_CUTOFF"
+                    self.status = "ENTRIES_COMPLETE"
+                    self._log(
+                        "ENTRIES_COMPLETE",
+                        f"Blocked Tranche {tranche_no}/{cfg.max_tranches} on {cfg.contracts_label()}: contract expires in {mins_left} min (< {cutoff_mins} min cutoff). "
+                        f"Entries deemed COMPLETE — Stop Loss exit is now ENABLED.",
+                    )
+                elif cfg.auto_resume_next_session:
                     s_info = self._schedule_next_session_locked("EXPIRY_CUTOFF")
                     self._log(
                         "EXPIRY_CUTOFF",
-                        f"Refused Tranche 1 on {cfg.contracts_label()}: contract expires in {mins_left} min (< 15 min safety cutoff). "
+                        f"Refused Tranche 1 on {cfg.contracts_label()}: contract expires in {mins_left} min (< {cutoff_mins} min safety cutoff). "
                         f"Auto-paused — will auto-start fresh next session at {s_info['next_resume_label']}.",
                     )
                 else:
@@ -1762,7 +1899,7 @@ class OptionsSpreadStrategyManager:
                     self._clear_session_resume_locked()
                     self._log(
                         "EXPIRY_CUTOFF",
-                        f"Refused Tranche 1 on {cfg.contracts_label()}: contract expires in {mins_left} min (< 15 min safety cutoff). Strategy stopped cleanly.",
+                        f"Refused Tranche 1 on {cfg.contracts_label()}: contract expires in {mins_left} min (< {cutoff_mins} min safety cutoff). Strategy stopped cleanly.",
                     )
                 self._save_state_locked()
                 return False
@@ -1851,6 +1988,8 @@ class OptionsSpreadStrategyManager:
                 "available_at_entry": round(avail, 2),
                 "allocation_divisor": alloc_divisor,
                 "budget_usd": round(raw_budget, 2),
+                "margin_cost_usd": round(base_per_lot * lots, 4),
+                "est_rt_fee_usd": round(comm_per_lot * lots, 6),
                 "total_funds_fallback": used_total_funds_fallback,
             }
             self.tranches.append(tranche_rec)
@@ -2050,6 +2189,8 @@ class OptionsSpreadStrategyManager:
             "available_at_entry": round(avail, 2),
             "allocation_divisor": alloc_divisor,
             "budget_usd": round(raw_budget, 2),
+            "margin_cost_usd": round(base_per_lot * lots, 4),
+            "est_rt_fee_usd": round(comm_per_lot * lots, 6),
             "total_funds_fallback": used_total_funds_fallback,
         }
         self.tranches.append(tranche_rec)
@@ -2866,6 +3007,17 @@ class OptionsSpreadStrategyManager:
                         metrics = self._compute_metrics_locked()
                         comb_pnl_usd = metrics["combined_pnl_usd"]
                         comb_pnl_pct = metrics["combined_pnl_pct"]
+
+            # 4.5) EMERGENCY MAX-LOSS KILL-SWITCH — active EVEN while entries_complete == False!
+            # Prevents runaway liquidation drawdowns when laddering hasn't filled all tranches yet.
+            if (not self.entries_complete) and len(self.tranches) >= 1 and cfg.emergency_sl_pct > 0:
+                if comb_pnl_pct <= -cfg.emergency_sl_pct:
+                    self._exit_all_locked(
+                        f"EMERGENCY SL HIT ({comb_pnl_pct:.2f}% <= -{cfg.emergency_sl_pct:g}% while tranches incomplete)",
+                        "EXITED_SL",
+                        allow_reenter=False,
+                    )
+                    return self.snapshot()
 
             # 5) STOP LOSS CHECK — STRICTLY LOCKED UNTIL ALL TRANCHES ARE ENTERED (or insufficient funds)!
             # Uses Phase 1 continuously trailed SL when TSL is enabled and peak > 0% (prior to Phase 2 profit-lock).

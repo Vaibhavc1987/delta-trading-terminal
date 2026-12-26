@@ -434,6 +434,12 @@ input[type="number"]::-webkit-outer-spin-button {
   color: #34d399;
 }
 
+.strat-ind-pill.avwap {
+  background: rgba(34, 211, 238, 0.14);
+  border-color: rgba(34, 211, 238, 0.45);
+  color: #22d3ee;
+}
+
 .st-mini-select {
   background: var(--bg-panel, #0f1724);
   color: var(--txt-main, #e5e9f0);
@@ -455,6 +461,31 @@ input[type="number"]::-webkit-outer-spin-button {
   background: rgba(245, 158, 11, 0.1);
   border: 1px solid rgba(245, 158, 11, 0.28);
   white-space: nowrap;
+}
+
+.st-live-meta.avwap {
+  color: #22d3ee;
+  background: rgba(34, 211, 238, 0.1);
+  border-color: rgba(34, 211, 238, 0.32);
+}
+
+.opt-p0-guards-box {
+  margin-top: 6px;
+  border-color: rgba(245, 158, 11, 0.28);
+  background: rgba(245, 158, 11, 0.04);
+}
+
+.opt-p0-guards-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 5px;
+}
+
+.opt-fee-warn {
+  color: #fbbf24 !important;
+  font-weight: 700;
 }
 
 .tf-label {

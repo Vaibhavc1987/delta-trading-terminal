@@ -37,6 +37,7 @@ from mcp_bridge import DEFAULT_REMOTE_MCP_URL, DeltaMCPBridge
 from options_strategy import OptionsSpreadStrategyManager
 from sfc_engine import Sfc3BaseScanner, SfcConfig
 from supertrend_engine import SupertrendConfig, SupertrendScanner
+from avwap_engine import AvwapConfig, AvwapReclaimScanner
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -181,6 +182,7 @@ class AppState:
             "sfc_config": {},
             "breakout_config": {},
             "supertrend_config": {},
+            "avwap_config": {},
             "armed_charts": [],
         }
 
@@ -529,6 +531,11 @@ class AppState:
             sig_t = st.get("sig_time", 0)
             ent_t = st.get("entry_time", 0)
             return f"supertrend:{symbol}:{resolution}:{direction}:{sig_t}:{ent_t}"
+        if model == "avwap" and pat.get("avwap"):
+            av = pat["avwap"]
+            sig_t = av.get("sig_time", 0)
+            ent_t = av.get("entry_time", 0)
+            return f"avwap:{av.get('anchor_tag', 'D')}:{symbol}:{resolution}:{direction}:{sig_t}:{ent_t}"
         sfc = pat.get("sfc") or {}
         c1_t = (sfc.get("c1") or {}).get("time", 0)
         c4_t = (sfc.get("c4") or {}).get("time", 0)
@@ -556,6 +563,7 @@ class AppState:
                 "sfc_config",
                 "breakout_config",
                 "supertrend_config",
+                "avwap_config",
                 "armed_charts",
             ):
                 if k in body and body[k] is not None:
@@ -572,8 +580,8 @@ class AppState:
                 sym = str(ch.get("symbol") or "").strip().upper()
                 res = str(ch.get("resolution") or "15m").strip()
                 ch_m = str(ch.get("model") or default_model).strip().lower()
-                if ch_m not in ("sfc3", "breakout", "supertrend"):
-                    ch_m = default_model if default_model in ("sfc3", "breakout", "supertrend") else "sfc3"
+                if ch_m not in ("sfc3", "breakout", "supertrend", "avwap"):
+                    ch_m = default_model if default_model in ("sfc3", "breakout", "supertrend", "avwap") else "sfc3"
                 if sym:
                     pm_ch = self.delta.get_product_meta(sym)
                     max_ch_lev = max(1, int(pm_ch.get("max_leverage") or 200))
@@ -942,6 +950,9 @@ class AppState:
             if active_model == "supertrend":
                 st_cfg_tmp = SupertrendConfig.from_dict(cfg.get("supertrend_config"))
                 need_limit = max(350, min(500, st_cfg_tmp.ema_period + 150))
+            elif active_model == "avwap":
+                av_cfg_tmp = AvwapConfig.from_dict(cfg.get("avwap_config"))
+                need_limit = max(350, min(500, av_cfg_tmp.ema_period + 150))
             cached_pair = candle_cache.get(pair)
             if cached_pair is None or (len(cached_pair[0] or []) < need_limit and need_limit > 200):
                 fetched, _, ferr = self.fetch_candles_dual(sym, res, need_limit, str(cfg.get("bridge_mode") or "auto"))
@@ -962,6 +973,9 @@ class AppState:
             elif active_model == "supertrend":
                 st_cfg = SupertrendConfig.from_dict(cfg.get("supertrend_config"))
                 analysis = SupertrendScanner(st_cfg).scan(candles)
+            elif active_model == "avwap":
+                av_cfg = AvwapConfig.from_dict(cfg.get("avwap_config"))
+                analysis = AvwapReclaimScanner(av_cfg).scan(candles, resolution=res)
             else:
                 sfc_cfg = SfcConfig.from_dict(cfg.get("sfc_config"))
                 analysis = Sfc3BaseScanner(sfc_cfg).scan(candles)
@@ -1039,6 +1053,17 @@ class AppState:
                         and not bool(ex.get("t1_hit"))
                         and entry_bar == last_idx
                     )
+                elif active_model == "avwap":
+                    av_info = p.get("avwap") or {}
+                    entry_bar = int(av_info.get("entry_bar", -1))
+                    ex = p.get("execution") or {}
+                    st_code = str(p.get("status_code") or "")
+                    entry_ready = (
+                        st_code == "LIVE_TARGETS_PENDING"
+                        and bool(ex.get("entry_hit"))
+                        and not bool(ex.get("t1_hit"))
+                        and entry_bar == last_idx
+                    )
 
                 if not entry_ready:
                     continue
@@ -1055,6 +1080,8 @@ class AppState:
                     rr_used = float((cfg.get("breakout_config") or {}).get("rr_ratio") or 2.0)
                 elif active_model == "supertrend":
                     rr_used = float((cfg.get("supertrend_config") or {}).get("rr_ratio") or 2.0)
+                elif active_model == "avwap":
+                    rr_used = float((cfg.get("avwap_config") or {}).get("rr_ratio") or 2.0)
                 else:
                     rr_used = float((cfg.get("sfc_config") or {}).get("rr_ratio") or 2.0)
 
@@ -1312,13 +1339,13 @@ class AppState:
             settlement_time=use_st,
             force_refresh=True,
         )
-        # Expiry Cutoff Guard: Never auto re-enter a contract expiring in < 45 minutes (0.75h) —
-        # final-30-min option books on Delta India become illiquid and IOC market orders cancel!
+        # Expiry Cutoff Guard: respect configured expiry_cutoff_mins (default 120m = 2.0h, floor 0.75h)
+        min_dte_hrs = max(0.75, float(getattr(prev_cfg, "expiry_cutoff_mins", 120) or 120) / 60.0)
         sel_exp_check = chain.get("selected_expiry") or {}
-        if float(sel_exp_check.get("dte_hours") or 99.0) < 0.75:
+        if float(sel_exp_check.get("dte_hours") or 99.0) < min_dte_hrs:
             next_exps = [
                 e for e in (chain.get("expiries") or [])
-                if float(e.get("dte_hours") or 0.0) >= 0.75 and e.get("settlement_time")
+                if float(e.get("dte_hours") or 0.0) >= min_dte_hrs and e.get("settlement_time")
             ]
             if next_exps:
                 chain = self.delta.get_option_chain(
@@ -1956,6 +1983,9 @@ class TerminalHandler(BaseHTTPRequestHandler):
         if m == "supertrend":
             st_cfg = SupertrendConfig.from_dict(body.get("supertrend_config"))
             return SupertrendScanner(st_cfg).scan(candles)
+        if m == "avwap":
+            av_cfg = AvwapConfig.from_dict(body.get("avwap_config"))
+            return AvwapReclaimScanner(av_cfg).scan(candles, resolution=str(body.get("resolution") or "1h"))
         sfc_cfg = SfcConfig.from_dict(body.get("sfc_config"))
         return Sfc3BaseScanner(sfc_cfg).scan(candles)
 
