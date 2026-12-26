@@ -1,0 +1,2300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DELTA TRADING TERMINAL // INDIA PROD</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=20261225l" />
+</head>
+<body>
+  <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
+  <header class="bb-topbar">
+    <div class="bb-brand">
+      <span class="bb-brand-tag">Δ</span>
+      <span class="bb-brand-name">DELTA TRADING TERMINAL</span>
+      <span class="bb-env-badge">INDIA PROD</span>
+    </div>
+
+    <!-- PRIMARY WORKSPACE VIEW SWITCHER (FUTURES STRATEGY | FnO STRATEGY | CHART POPUP) -->
+    <div class="bb-view-switch" id="viewSwitch" title="Switch Full-Screen Workspace View">
+      <button class="view-btn active" data-view="futures" id="btnViewFutures" type="button">FUTURES STRATEGY</button>
+      <button class="view-btn" data-view="options" id="btnViewOptions" type="button"><kbd>F4</kbd> FnO STRATEGY <span class="led led-off" id="optLed"></span></button>
+      <button class="view-btn view-chart-btn" id="btnOpenQuickChart" type="button" title="Open Real-Time Chart Popup (F7)">
+        <svg class="qc-hdr-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3.5 2v12" /><rect x="2" y="5.5" width="3" height="4.5" fill="currentColor" stroke="none" rx="0.5"/>
+          <path d="M8 3v10" /><rect x="6.5" y="4.5" width="3" height="5" fill="currentColor" stroke="none" rx="0.5"/>
+          <path d="M12.5 2v12" /><rect x="11" y="6.5" width="3" height="4.5" fill="currentColor" stroke="none" rx="0.5"/>
+        </svg>
+        <span>CHART</span>
+      </button>
+    </div>
+
+    <!-- SYMBOL COMMAND SEARCH -->
+    <div class="bb-cmd-wrap" id="symbolSearchWrap">
+      <span class="bb-cmd-prefix">SYM&gt;</span>
+      <input
+        type="text"
+        id="symbolSearchInput"
+        class="bb-cmd-input"
+        value="BTCUSD"
+        placeholder="SEARCH SYMBOL (E.G. BTCUSD, ETHUSD, SOLUSD)..."
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button id="scanGoBtn" class="bb-go-btn" title="Scan Symbol (Enter)">&lt;GO&gt;</button>
+      <div class="bb-symbol-dropdown hidden" id="symbolDropdown">
+        <div class="bb-sym-filters">
+          <button class="sym-filter-btn active" data-type="all">ALL</button>
+          <button class="sym-filter-btn" data-type="perp">PERP</button>
+          <button class="sym-filter-btn" data-type="fut">FUT</button>
+          <button class="sym-filter-btn" data-type="opt">OPT</button>
+          <span class="sym-count-note" id="symCountNote">Loading...</span>
+        </div>
+        <div class="bb-sym-list" id="symbolList"></div>
+      </div>
+    </div>
+
+    <!-- LIVE QUOTE STRIP -->
+    <div class="bb-quote-strip" id="quoteStrip">
+      <div class="q-cell q-main">
+        <span class="q-lbl">LAST</span>
+        <span class="q-val" id="qLast">--</span>
+      </div>
+      <div class="q-cell">
+        <span class="q-lbl">24H CHG</span>
+        <span class="q-val" id="qChg">--</span>
+      </div>
+      <div class="q-cell">
+        <span class="q-lbl">MARK</span>
+        <span class="q-val" id="qMark">--</span>
+      </div>
+      <div class="q-cell">
+        <span class="q-lbl">BID / ASK</span>
+        <span class="q-val" id="qBidAsk">--</span>
+      </div>
+      <div class="q-cell">
+        <span class="q-lbl">FUNDING</span>
+        <span class="q-val" id="qFunding">--</span>
+      </div>
+      <div class="q-cell">
+        <span class="q-lbl">24H VOL</span>
+        <span class="q-val" id="qVol">--</span>
+      </div>
+    </div>
+
+    <!-- FUNCTION KEYS & FEED STATUS -->
+    <div class="bb-fn-bar">
+      <div class="bb-source-switch" title="Choose Data & Execution Bridge">
+        <button class="src-btn active" data-src="auto">AUTO</button>
+        <button class="src-btn" data-src="direct">API</button>
+        <button class="src-btn" data-src="mcp">MCP</button>
+      </div>
+      <button class="fn-btn" id="btnOpenParams"><kbd>F1</kbd> PARAMS</button>
+      <button class="fn-btn" id="btnOpenWatchlist"><kbd>F2</kbd> SCANNER</button>
+      <button class="fn-btn" id="btnOpenAlgo" title="Configure Algo Auto-Execution & % Fund Sizing"><kbd>F3</kbd> ALGO <span class="led led-off" id="algoLed"></span></button>
+      <button class="fn-btn" id="btnOpenMcp"><kbd>F5</kbd> MCP <span class="led led-off" id="mcpLed"></span></button>
+      <button class="fn-btn" id="btnOpenKeys"><kbd>F6</kbd> KEYS <span class="led led-off" id="keysLed"></span></button>
+      <div class="ws-pill" id="wsPill" title="Delta India Production WebSocket">
+        <span class="led led-warn" id="wsLed"></span>
+        <span id="wsLabel">WS INIT</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ====================================================================== -->
+  <!-- VIEW 1: FUTURES STRATEGY WORKSPACE (SFC 3 BASE & N-BAR BREAKOUT)       -->
+  <!-- ====================================================================== -->
+  <div class="workspace-view" id="futuresView">
+  <!-- TIMEFRAME RIBBON, MODEL SWITCHER & SFC R:R CONTROLS -->
+  <section class="bb-subbar">
+    <div class="tf-ribbon" id="tfRibbon">
+      <span class="tf-label">TF:</span>
+      <div class="tf-dropdown-wrap" id="tfDropdownWrap">
+        <button class="tf-select-btn" id="tfSelectBtn" type="button" title="Select Chart Timeframe">
+          <span class="tf-cur-val" id="tfCurrentVal">15m</span>
+          <span class="tf-caret">▾</span>
+        </button>
+        <div class="tf-dropdown-menu hidden" id="tfDropdownMenu">
+          <div class="tf-group-lbl">MINUTES</div>
+          <div class="tf-group-grid">
+            <button class="tf-opt" data-tf="1m">1m</button>
+            <button class="tf-opt" data-tf="3m">3m</button>
+            <button class="tf-opt" data-tf="5m">5m</button>
+            <button class="tf-opt active" data-tf="15m">15m</button>
+            <button class="tf-opt" data-tf="30m">30m</button>
+          </div>
+          <div class="tf-group-lbl">HOURS</div>
+          <div class="tf-group-grid">
+            <button class="tf-opt" data-tf="1h">1h</button>
+            <button class="tf-opt" data-tf="2h">2h</button>
+            <button class="tf-opt" data-tf="4h">4h</button>
+            <button class="tf-opt" data-tf="6h">6h</button>
+            <button class="tf-opt" data-tf="12h">12h</button>
+          </div>
+          <div class="tf-group-lbl">DAYS / WEEKS</div>
+          <div class="tf-group-grid">
+            <button class="tf-opt" data-tf="1d">1d</button>
+            <button class="tf-opt" data-tf="1w">1w</button>
+          </div>
+        </div>
+      </div>
+      <button class="tf-rescan-btn" id="btnRescan" title="Re-query Delta India Prod & re-run active model scan">↻ SCAN</button>
+
+      <div class="subbar-sep"></div>
+      <span class="tf-label">STRATEGY:</span>
+      <div class="model-switch" id="modelSwitch" title="Switch Setup Recognition &amp; Execution Strategy">
+        <button class="mdl-btn active" data-model="sfc3" type="button" title="3-Candle Base + C4 Open Entry">SFC 3 BASE<span class="mdl-auto-dot hidden" data-mdl-dot="sfc3"></span></button>
+        <button class="mdl-btn" data-model="breakout" type="button" title="Flexible N-Candle High/Low Range Breakout">N-BAR BRK<span class="mdl-auto-dot hidden" data-mdl-dot="breakout"></span></button>
+      </div>
+    </div>
+    <span class="scan-meta subbar-meta" id="scanMeta">READY</span>
+  </section>
+
+  <!-- ROW 2: CONTEXTUAL STRATEGY INDICATOR & PARAMETER BAR -->
+  <section class="bb-strat-bar" id="strategyControlBar">
+      <div class="sfc-rr-bar hidden" id="brkConfigBar">
+        <span class="strat-ind-pill brk" id="brkIndPill">3-BAR RANGE BOX</span>
+        <div class="subbar-sep"></div>
+        <div class="sfc-inline-field" title="Number of base candles (N) — breakout enters on candle N+1">
+          <label for="brkCandlesInput">CANDLES</label>
+          <input type="number" id="brkCandlesInput" value="3" min="2" max="50" step="1" />
+          <div class="sfc-stepper">
+            <button type="button" class="sfc-step-btn" data-brk-step="brkCandlesInput" data-step-dir="up" aria-label="Increase Candles">▲</button>
+            <button type="button" class="sfc-step-btn" data-brk-step="brkCandlesInput" data-step-dir="down" aria-label="Decrease Candles">▼</button>
+          </div>
+        </div>
+        <div class="rr-preset-group" title="Quick Risk-to-Reward Presets for Breakout Target 1">
+          <button class="brk-rr-preset-btn" data-brk-rr="1.5" type="button">1:1.5</button>
+          <button class="brk-rr-preset-btn active" data-brk-rr="2" type="button">1:2</button>
+          <button class="brk-rr-preset-btn" data-brk-rr="2.5" type="button">1:2.5</button>
+          <button class="brk-rr-preset-btn" data-brk-rr="3" type="button">1:3</button>
+        </div>
+        <div class="sfc-inline-field" title="Breakout Target 1 Risk-to-Reward Ratio (1 : X)">
+          <label for="brkRrInput">T1 1:</label>
+          <input type="number" id="brkRrInput" value="2.0" min="0.5" max="20" step="0.1" />
+          <div class="sfc-stepper">
+            <button type="button" class="sfc-step-btn" data-brk-step="brkRrInput" data-step-dir="up" aria-label="Increase Breakout T1 R:R">▲</button>
+            <button type="button" class="sfc-step-btn" data-brk-step="brkRrInput" data-step-dir="down" aria-label="Decrease Breakout T1 R:R">▼</button>
+          </div>
+        </div>
+        <div class="sfc-inline-field" title="Optional Breakout Target 2 R:R (0 = Off)">
+          <label for="brkRrT2Input">T2 1:</label>
+          <input type="number" id="brkRrT2Input" value="3.0" min="0" max="30" step="0.5" />
+          <div class="sfc-stepper">
+            <button type="button" class="sfc-step-btn" data-brk-step="brkRrT2Input" data-step-dir="up" aria-label="Increase Breakout T2 R:R">▲</button>
+            <button type="button" class="sfc-step-btn" data-brk-step="brkRrT2Input" data-step-dir="down" aria-label="Decrease Breakout T2 R:R">▼</button>
+          </div>
+        </div>
+        <div class="sfc-inline-field" title="Stop Loss Buffer % beyond N-candle Low/High (0 = exact)">
+          <label for="brkSlBufInput">SL BUF%</label>
+          <input type="number" id="brkSlBufInput" value="0" min="0" max="2" step="0.01" />
+          <div class="sfc-stepper">
+            <button type="button" class="sfc-step-btn" data-brk-step="brkSlBufInput" data-step-dir="up" aria-label="Increase Breakout SL Buffer %">▲</button>
+            <button type="button" class="sfc-step-btn" data-brk-step="brkSlBufInput" data-step-dir="down" aria-label="Decrease Breakout SL Buffer %">▼</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sfc-rr-bar hidden" id="sfcRrBar">
+        <span class="strat-ind-pill sfc">3-CANDLE BASE · C4 OPEN</span>
+        <div class="subbar-sep"></div>
+        <span class="tf-label cyan">R:R</span>
+        <div class="rr-preset-group" title="Quick Risk-to-Reward Presets for SFC Target 1">
+          <button class="rr-preset-btn" data-sfc-rr="1.5" type="button">1:1.5</button>
+          <button class="rr-preset-btn active" data-sfc-rr="2" type="button">1:2</button>
+          <button class="rr-preset-btn" data-sfc-rr="2.5" type="button">1:2.5</button>
+          <button class="rr-preset-btn" data-sfc-rr="3" type="button">1:3</button>
+        </div>
+        <div class="sfc-inline-field" title="Custom Target 1 Risk-to-Reward Ratio (1 : X)">
+          <label for="sfcRrInput">T1 1:</label>
+          <input type="number" id="sfcRrInput" value="2.0" min="0.5" max="20" step="0.1" />
+          <div class="sfc-stepper">
+            <button type="button" class="sfc-step-btn" data-step-target="sfcRrInput" data-step-dir="up" aria-label="Increase T1 R:R">▲</button>
+            <button type="button" class="sfc-step-btn" data-step-target="sfcRrInput" data-step-dir="down" aria-label="Decrease T1 R:R">▼</button>
+          </div>
+        </div>
+        <div class="sfc-inline-field" title="Optional Target 2 Risk-to-Reward Ratio (0 = Off)">
+          <label for="sfcRrT2Input">T2 1:</label>
+          <input type="number" id="sfcRrT2Input" value="3.0" min="0" max="30" step="0.5" />
+          <div class="sfc-stepper">
+            <button type="button" class="sfc-step-btn" data-step-target="sfcRrT2Input" data-step-dir="up" aria-label="Increase T2 R:R">▲</button>
+            <button type="button" class="sfc-step-btn" data-step-target="sfcRrT2Input" data-step-dir="down" aria-label="Decrease T2 R:R">▼</button>
+          </div>
+        </div>
+        <div class="sfc-inline-field" title="Stop Loss Buffer % beyond Candle 2 Low/High (0 = exact C2 Low/High)">
+          <label for="sfcSlBufInput">SL BUF%</label>
+          <input type="number" id="sfcSlBufInput" value="0" min="0" max="2" step="0.01" />
+          <div class="sfc-stepper">
+            <button type="button" class="sfc-step-btn" data-step-target="sfcSlBufInput" data-step-dir="up" aria-label="Increase SL Buffer %">▲</button>
+            <button type="button" class="sfc-step-btn" data-step-target="sfcSlBufInput" data-step-dir="down" aria-label="Decrease SL Buffer %">▼</button>
+          </div>
+        </div>
+        <label class="sfc-inline-chk" title="Optional strict filter: also require C2 & C3 body color to match pullback direction">
+          <input type="checkbox" id="sfcStrictGap" />
+          <span>STRICT</span>
+        </label>
+        <button class="sfc-tf-hint-btn" id="btnSfc30m" type="button" title="Jump active chart to classic 30m timeframe for SFC 3 Base">30m</button>
+      </div>
+  </section>
+
+  <!-- MAIN BLOOMBERG 2-COLUMN WORKSPACE -->
+  <main class="bb-workspace">
+    <!-- LEFT / MAIN: CHART + BLOTTER -->
+    <div class="bb-main-col">
+      <!-- CHART PANE -->
+      <section class="bb-panel chart-panel">
+        <div class="panel-hdr">
+          <div class="panel-hdr-left">
+            <span class="panel-title" id="chartTitle">BTCUSD · 15M · SFC 3 BASE (1:2R)</span>
+          </div>
+          <div class="panel-hdr-right">
+            <!-- MULTI-WINDOW CHART LAYOUT DROPDOWN -->
+            <div class="hdr-dropdown-wrap" id="layoutDropdownWrap">
+              <button class="hdr-drop-btn" id="layoutDropBtn" type="button" title="Select Multi-Window Chart Layout">
+                <span id="layoutDropLabel">▣ 1 CHART</span>
+                <span class="caret">▾</span>
+              </button>
+              <div class="hdr-drop-menu hidden" id="layoutDropMenu">
+                <button class="hdr-drop-opt active" data-layout="1"><span class="ly-ico">▣</span> 1 Chart (Single)</button>
+                <button class="hdr-drop-opt" data-layout="2"><span class="ly-ico">◫</span> 2 Charts (Side-by-Side)</button>
+                <button class="hdr-drop-opt" data-layout="3"><span class="ly-ico">⬓</span> 3 Charts (1 Top + 2 Bottom)</button>
+                <button class="hdr-drop-opt" data-layout="4"><span class="ly-ico">⊞</span> 4 Charts (2×2 Quad)</button>
+              </div>
+            </div>
+
+            <!-- SETUP OVERLAY MODE DROPDOWN -->
+            <div class="hdr-dropdown-wrap" id="overlayDropdownWrap">
+              <button class="hdr-drop-btn amber-drop" id="overlayDropBtn" type="button" title="Choose which setups to plot on chart">
+                <span id="overlayDropLabel">SFC3: SELECTED</span>
+                <span class="caret">▾</span>
+              </button>
+              <div class="hdr-drop-menu hidden" id="overlayDropMenu">
+                <button class="hdr-drop-opt active" data-ov="selected">SELECTED (Active Setup)</button>
+                <button class="hdr-drop-opt" data-ov="live">LIVE (All Active Setups)</button>
+                <button class="hdr-drop-opt" data-ov="forming" id="ovFormingOpt">FORMING (All In-Process)</button>
+                <button class="hdr-drop-opt" data-ov="all">ALL (Live + Forming + Concluded)</button>
+              </div>
+            </div>
+
+            <button class="mini-btn" id="btnToggleChartAlgo" title="Enable/Disable Algo Auto-Execution on the Active Chart">AUTO: OFF</button>
+            <button class="mini-btn active-toggle" id="btnToggleOneClick" title="Show/Hide One-Click Buy/Sell & Lots Bar on Charts">1-CLICK: ON</button>
+            <button class="mini-btn active-toggle" id="btnToggleTradeOverlays" title="Show/Hide Positions & Open Orders on Chart (Drag TP/SL lines to edit)">POS/ORD: ON</button>
+            <button class="mini-btn" id="btnFutMaIndicators" type="button" title="Add / Edit Chart Indicators (Moving Averages, Supertrend &amp; VWAP)">fx IND</button>
+            <button class="mini-btn" id="btnZoomIn" title="Horizontal Zoom In">+</button>
+            <button class="mini-btn" id="btnZoomOut" title="Horizontal Zoom Out">−</button>
+            <button class="mini-btn" id="btnYExpand" title="Expand Vertical Price Scale (or scroll/drag right price axis)">Y+</button>
+            <button class="mini-btn" id="btnYCompress" title="Compress Vertical Price Scale (or scroll/drag right price axis)">Y−</button>
+            <button class="mini-btn active-toggle" id="btnYAuto" title="Auto Vertical Fit (or double-click right price axis)">AUTO Y</button>
+            <button class="mini-btn" id="btnZoomFit" title="Fit Chart">FIT</button>
+          </div>
+        </div>
+        <div class="chart-grid layout-1" id="chartGrid">
+          <!-- PANE 1 (PRIMARY) -->
+          <div class="chart-tile active-tile" data-pane="0" id="chartTile0">
+            <div class="tile-hdr">
+              <span class="tile-idx">1</span>
+              <input type="text" class="tile-sym-input" data-pane-sym="0" value="BTCUSD" spellcheck="false" title="Type symbol & press Enter" />
+              <select class="tile-tf-select" data-pane-tf="0" title="Pane Timeframe">
+                <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
+                <option value="15m" selected>15m</option><option value="30m">30m</option><option value="1h">1h</option>
+                <option value="2h">2h</option><option value="4h">4h</option><option value="6h">6h</option>
+                <option value="12h">12h</option><option value="1d">1d</option><option value="1w">1w</option>
+              </select>
+              <span class="tile-px" id="tilePx0">--</span>
+              <span class="tile-stat" id="tileStat0"></span>
+              <button class="tile-auto-btn" data-pane-auto="0" type="button" title="Toggle Algo Auto-Execution on Chart 1">AUTO: OFF</button>
+            </div>
+            <div class="chart-canvas-wrap" id="chartWrap0">
+              <canvas id="terminalChart"></canvas>
+              <div class="chart-oneclick" data-oc-pane="0">
+                <button class="oc-btn oc-sell" data-oc-side="sell" data-oc-pane="0" title="One-Click Market Sell">
+                  <span class="oc-lbl">SELL</span>
+                  <span class="oc-px" id="ocBid0">--</span>
+                </button>
+                <div class="oc-lots-box" title="Lots / Contracts for One-Click Order">
+                  <span class="oc-lots-lbl">LOTS</span>
+                  <input type="number" class="oc-lots-input" id="ocLots0" data-oc-lots="0" value="1" min="1" step="1" />
+                </div>
+                <button class="oc-btn oc-buy" data-oc-side="buy" data-oc-pane="0" title="One-Click Market Buy">
+                  <span class="oc-lbl">BUY</span>
+                  <span class="oc-px" id="ocAsk0">--</span>
+                </button>
+              </div>
+              <div class="chart-banner hidden" id="chartBanner"></div>
+            </div>
+          </div>
+
+          <!-- PANE 2 -->
+          <div class="chart-tile hidden" data-pane="1" id="chartTile1">
+            <div class="tile-hdr">
+              <span class="tile-idx">2</span>
+              <input type="text" class="tile-sym-input" data-pane-sym="1" value="ETHUSD" spellcheck="false" title="Type symbol & press Enter" />
+              <select class="tile-tf-select" data-pane-tf="1" title="Pane Timeframe">
+                <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
+                <option value="15m" selected>15m</option><option value="30m">30m</option><option value="1h">1h</option>
+                <option value="2h">2h</option><option value="4h">4h</option><option value="6h">6h</option>
+                <option value="12h">12h</option><option value="1d">1d</option><option value="1w">1w</option>
+              </select>
+              <span class="tile-px" id="tilePx1">--</span>
+              <span class="tile-stat" id="tileStat1"></span>
+              <button class="tile-auto-btn" data-pane-auto="1" type="button" title="Toggle Algo Auto-Execution on Chart 2">AUTO: OFF</button>
+            </div>
+            <div class="chart-canvas-wrap" id="chartWrap1">
+              <canvas id="terminalChart1"></canvas>
+              <div class="chart-oneclick" data-oc-pane="1">
+                <button class="oc-btn oc-sell" data-oc-side="sell" data-oc-pane="1" title="One-Click Market Sell">
+                  <span class="oc-lbl">SELL</span>
+                  <span class="oc-px" id="ocBid1">--</span>
+                </button>
+                <div class="oc-lots-box" title="Lots / Contracts for One-Click Order">
+                  <span class="oc-lots-lbl">LOTS</span>
+                  <input type="number" class="oc-lots-input" id="ocLots1" data-oc-lots="1" value="1" min="1" step="1" />
+                </div>
+                <button class="oc-btn oc-buy" data-oc-side="buy" data-oc-pane="1" title="One-Click Market Buy">
+                  <span class="oc-lbl">BUY</span>
+                  <span class="oc-px" id="ocAsk1">--</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- PANE 3 -->
+          <div class="chart-tile hidden" data-pane="2" id="chartTile2">
+            <div class="tile-hdr">
+              <span class="tile-idx">3</span>
+              <input type="text" class="tile-sym-input" data-pane-sym="2" value="SOLUSD" spellcheck="false" title="Type symbol & press Enter" />
+              <select class="tile-tf-select" data-pane-tf="2" title="Pane Timeframe">
+                <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
+                <option value="15m" selected>15m</option><option value="30m">30m</option><option value="1h">1h</option>
+                <option value="2h">2h</option><option value="4h">4h</option><option value="6h">6h</option>
+                <option value="12h">12h</option><option value="1d">1d</option><option value="1w">1w</option>
+              </select>
+              <span class="tile-px" id="tilePx2">--</span>
+              <span class="tile-stat" id="tileStat2"></span>
+              <button class="tile-auto-btn" data-pane-auto="2" type="button" title="Toggle Algo Auto-Execution on Chart 3">AUTO: OFF</button>
+            </div>
+            <div class="chart-canvas-wrap" id="chartWrap2">
+              <canvas id="terminalChart2"></canvas>
+              <div class="chart-oneclick" data-oc-pane="2">
+                <button class="oc-btn oc-sell" data-oc-side="sell" data-oc-pane="2" title="One-Click Market Sell">
+                  <span class="oc-lbl">SELL</span>
+                  <span class="oc-px" id="ocBid2">--</span>
+                </button>
+                <div class="oc-lots-box" title="Lots / Contracts for One-Click Order">
+                  <span class="oc-lots-lbl">LOTS</span>
+                  <input type="number" class="oc-lots-input" id="ocLots2" data-oc-lots="2" value="1" min="1" step="1" />
+                </div>
+                <button class="oc-btn oc-buy" data-oc-side="buy" data-oc-pane="2" title="One-Click Market Buy">
+                  <span class="oc-lbl">BUY</span>
+                  <span class="oc-px" id="ocAsk2">--</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- PANE 4 -->
+          <div class="chart-tile hidden" data-pane="3" id="chartTile3">
+            <div class="tile-hdr">
+              <span class="tile-idx">4</span>
+              <input type="text" class="tile-sym-input" data-pane-sym="3" value="DOGEUSD" spellcheck="false" title="Type symbol & press Enter" />
+              <select class="tile-tf-select" data-pane-tf="3" title="Pane Timeframe">
+                <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
+                <option value="15m" selected>15m</option><option value="30m">30m</option><option value="1h">1h</option>
+                <option value="2h">2h</option><option value="4h">4h</option><option value="6h">6h</option>
+                <option value="12h">12h</option><option value="1d">1d</option><option value="1w">1w</option>
+              </select>
+              <span class="tile-px" id="tilePx3">--</span>
+              <span class="tile-stat" id="tileStat3"></span>
+              <button class="tile-auto-btn" data-pane-auto="3" type="button" title="Toggle Algo Auto-Execution on Chart 4">AUTO: OFF</button>
+            </div>
+            <div class="chart-canvas-wrap" id="chartWrap3">
+              <canvas id="terminalChart3"></canvas>
+              <div class="chart-oneclick" data-oc-pane="3">
+                <button class="oc-btn oc-sell" data-oc-side="sell" data-oc-pane="3" title="One-Click Market Sell">
+                  <span class="oc-lbl">SELL</span>
+                  <span class="oc-px" id="ocBid3">--</span>
+                </button>
+                <div class="oc-lots-box" title="Lots / Contracts for One-Click Order">
+                  <span class="oc-lots-lbl">LOTS</span>
+                  <input type="number" class="oc-lots-input" id="ocLots3" data-oc-lots="3" value="1" min="1" step="1" />
+                </div>
+                <button class="oc-btn oc-buy" data-oc-side="buy" data-oc-pane="3" title="One-Click Market Buy">
+                  <span class="oc-lbl">BUY</span>
+                  <span class="oc-px" id="ocAsk3">--</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- DRAGGABLE VERTICAL SPLIT RESIZER -->
+      <div class="bb-vsplit-handle" id="mainSplitResizer" title="Drag vertically to resize Chart & Blotter (double-click to reset)">
+        <span class="vsplit-grip"></span>
+      </div>
+
+      <!-- BLOTTER PANE -->
+      <section class="bb-panel blotter-panel">
+        <div class="panel-hdr blotter-hdr">
+          <div class="blotter-tabs" id="blotterTabs">
+            <button class="btab active" data-tab="live">
+              LIVE SETUPS <span class="badge badge-green" id="tabBadgeLive">0</span>
+            </button>
+            <button class="btab" data-tab="in_process">
+              IN-PROCESS <span class="badge badge-cyan" id="tabBadgeForming">0</span>
+            </button>
+            <button class="btab" data-tab="concluded">
+              CONCLUDED <span class="badge" id="tabBadgeConcluded">0</span>
+            </button>
+            <button class="btab" data-tab="stats">BACKTEST</button>
+            <button class="btab" data-tab="positions">
+              POSITIONS <span class="badge badge-amber" id="tabBadgePos">0</span>
+            </button>
+            <button class="btab" data-tab="orders">
+              ORDER BOOK <span class="badge badge-cyan" id="tabBadgeOrd">0</span>
+            </button>
+            <button class="btab" data-tab="logs">API/MCP LOG</button>
+          </div>
+          <div class="blotter-filters">
+            <select id="filterDirSelect" class="mini-select" title="Filter Direction">
+              <option value="all">ALL DIR</option>
+              <option value="LONG">BULLISH / LONG</option>
+              <option value="SHORT">BEARISH / SHORT</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="blotter-body">
+          <!-- LIVE SETUPS TABLE -->
+          <div class="tab-pane active" id="pane-live">
+            <table class="bb-table">
+              <thead>
+                <tr>
+                  <th>PATTERN</th>
+                  <th>DIR</th>
+                  <th>STATUS</th>
+                  <th class="num">SCORE</th>
+                  <th class="num">ENTRY</th>
+                  <th class="num">STOP LOSS</th>
+                  <th class="num">TARGET 1</th>
+                  <th class="num">TARGET 2</th>
+                  <th class="num">R:R (T1)</th>
+                  <th class="num">LIVE PnL</th>
+                  <th class="num">LEFT</th>
+                  <th class="act">EXEC</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyLive"></tbody>
+            </table>
+          </div>
+
+          <!-- IN-PROCESS / FORMING TABLE -->
+          <div class="tab-pane" id="pane-in_process">
+            <table class="bb-table">
+              <thead>
+                <tr>
+                  <th>POTENTIAL PATTERN</th>
+                  <th>DIR</th>
+                  <th>STAGE</th>
+                  <th class="num">INC SCORE</th>
+                  <th class="num" id="formingZoneHdr">3-BASE ZONE (LO – HI)</th>
+                  <th class="num" id="formingEntryHdr">ENTRY (AFTER C)</th>
+                  <th class="num">PROJ STOP</th>
+                  <th class="num">PROJ T1</th>
+                  <th class="num">PROJ T2</th>
+                  <th class="num">BARS LEFT</th>
+                  <th class="act">STAGE</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyForming"></tbody>
+            </table>
+          </div>
+
+          <!-- CONCLUDED HISTORY TABLE -->
+          <div class="tab-pane" id="pane-concluded">
+            <div class="pos-summary-bar concluded-perf-bar" id="concludedPerfBar">
+              <span>TRADES: <strong id="concPerfTrades">0</strong></span>
+              <span>WINS: <strong id="concPerfWins" class="green">0</strong></span>
+              <span>SL: <strong id="concPerfLosses" class="red">0</strong></span>
+              <span>WIN RATE: <strong id="concPerfWinRate" class="amber">--</strong></span>
+              <span>AVG RET: <strong id="concPerfAvgRet">--</strong></span>
+              <span class="conc-net-pill">NET PERFORMANCE: <strong id="concPerfNetRet">--</strong></span>
+            </div>
+            <table class="bb-table">
+              <thead>
+                <tr>
+                  <th>PATTERN</th>
+                  <th>DIR</th>
+                  <th>OUTCOME</th>
+                  <th class="num">SCORE</th>
+                  <th class="num">ENTRY</th>
+                  <th class="num">STOP</th>
+                  <th class="num">TARGET 1</th>
+                  <th class="num">TARGET 2</th>
+                  <th class="num">RETURN %</th>
+                  <th class="num">PIVOT L</th>
+                  <th class="act">INSPECT</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyConcluded"></tbody>
+            </table>
+          </div>
+
+          <!-- BACKTEST MATRIX -->
+          <div class="tab-pane" id="pane-stats">
+            <div class="pos-summary-bar concluded-perf-bar" id="statsFeeBar">
+              <span>TRADES: <strong id="stFeeTrades">0</strong></span>
+              <span>GROSS %: <strong id="stFeeGross">--</strong></span>
+              <span>EST. MAKER (0.04% RT): <strong id="stFeeMaker">--</strong></span>
+              <span>EST. TAKER (0.10% RT): <strong id="stFeeTaker">--</strong></span>
+              <span>TAKER PF: <strong id="stFeePf">--</strong></span>
+              <span class="conc-net-pill">MED SL %: <strong id="stFeeMedSl" class="amber">--</strong></span>
+            </div>
+            <table class="bb-table stats-table">
+              <thead>
+                <tr>
+                  <th id="statsColHdr">SETUP TYPE</th>
+                  <th class="num">SETUPS</th>
+                  <th class="num">TRADES</th>
+                  <th class="num">T1 SUCCESS</th>
+                  <th class="num">T2 SUCCESS</th>
+                  <th class="num">AVG RETURN %</th>
+                  <th class="num">TOTAL RETURN %</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyStats"></tbody>
+            </table>
+            <div class="stats-footnote">
+              Legend: ✅✅ = T1+T2 Success &nbsp;|&nbsp; ✅ = T1 Success &nbsp;|&nbsp; ❌ = Failed (Stop Hit) &nbsp;|&nbsp; 🕝 = Timed Out* &nbsp;|&nbsp; ⏳ = Live In Progress* &nbsp; (*Excluded from Success Rate / Return % backtest statistics)
+            </div>
+          </div>
+
+          <!-- DECOUPLED POSITIONS TAB (EXACT DELTA EXCHANGE FIELDS) -->
+          <div class="tab-pane" id="pane-positions">
+            <div class="pos-summary-bar" id="posSummaryBar">
+              <span>MODE: <strong id="posModeLbl" class="cyan">PAPER SIM</strong></span>
+              <span>FUND BAL: <strong id="posBalLbl" class="amber">$100,000.00</strong></span>
+              <span>AVAIL: <strong id="posAvailLbl">$100,000.00</strong></span>
+              <span>MARGIN: <strong id="posMarginLbl">$0.00</strong></span>
+              <span>uPnL: <strong id="posUnrealizedLbl">$0.00</strong></span>
+              <span class="drag-tip">TIP: Drag TP/SL lines directly on chart to modify</span>
+              <button class="mini-btn danger-outline" id="btnCloseSelectedPos">CLOSE SELECTED</button>
+              <button class="mini-btn" id="btnRefreshPositions">↻ REFRESH</button>
+            </div>
+            <table class="bb-table delta-pos-table">
+              <thead>
+                <tr>
+                  <th style="width:28px; text-align:center;"><input type="checkbox" id="chkPosSelectAll" /></th>
+                  <th>Symbol</th>
+                  <th class="num">Size</th>
+                  <th class="num">Notional</th>
+                  <th class="num">Entry Price</th>
+                  <th>TP / SL</th>
+                  <th class="num">Index Price</th>
+                  <th class="num">Mark Price</th>
+                  <th class="num">Est. Liq. Price</th>
+                  <th class="num">Margin</th>
+                  <th class="num">UPNL</th>
+                  <th class="act">Share</th>
+                  <th class="act">Action</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyPositions"></tbody>
+            </table>
+          </div>
+
+          <!-- DECOUPLED ORDER BOOK TAB (OPEN ORDERS & ORDER HISTORY) -->
+          <div class="tab-pane" id="pane-orders">
+            <div class="pos-summary-bar">
+              <span>ORDER BOOK // <strong id="ordModeLbl" class="cyan">PAPER SIM</strong></span>
+              <div class="ord-subtabs" id="ordSubtabs">
+                <button class="mini-btn active-toggle" data-ordview="open">OPEN ORDERS (<span id="ordOpenCount">0</span>)</button>
+                <button class="mini-btn" data-ordview="history">FILLED / CLOSED (<span id="ordHistCount">0</span>)</button>
+              </div>
+              <span class="drag-tip">TIP: Drag ORD / OTP / OSL lines on chart to edit</span>
+              <button class="mini-btn" id="btnRefreshOrders">↻ REFRESH</button>
+            </div>
+            <div id="ordOpenWrap">
+              <table class="bb-table">
+                <thead>
+                  <tr>
+                    <th>ORDER ID</th>
+                    <th>SYMBOL</th>
+                    <th>SIDE</th>
+                    <th>TYPE</th>
+                    <th class="num">SIZE</th>
+                    <th class="num">LIMIT / STOP</th>
+                    <th>TRIGGER</th>
+                    <th class="num">TP (USD)</th>
+                    <th class="num">SL (USD)</th>
+                    <th>STATE</th>
+                    <th class="act">ACTIONS</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyOpenOrders"></tbody>
+              </table>
+            </div>
+            <div id="ordHistWrap" class="hidden">
+              <table class="bb-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>SYMBOL</th>
+                    <th>SIDE</th>
+                    <th class="num">QTY</th>
+                    <th class="num">ENTRY</th>
+                    <th class="num">EXIT</th>
+                    <th>REASON</th>
+                    <th class="num">PnL (USD)</th>
+                    <th class="num">PnL %</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyOrderHistory"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- API / MCP LOG -->
+          <div class="tab-pane" id="pane-logs">
+            <table class="bb-table">
+              <thead>
+                <tr>
+                  <th>TIME</th>
+                  <th>SOURCE</th>
+                  <th>METHOD</th>
+                  <th>ENDPOINT / TOOL</th>
+                  <th class="num">STATUS</th>
+                  <th class="num">LATENCY</th>
+                  <th>DETAIL</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyLogs"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- RIGHT DOCK: FULL-HEIGHT CLEAN ORDER PAD -->
+    <aside class="bb-right-col">
+      <!-- ORDER EXECUTION PAD -->
+      <section class="bb-panel exec-panel">
+        <div class="panel-hdr">
+          <span class="panel-title">ORDER PAD // BRACKET OMS</span>
+          <div class="exec-mode-toggle" id="execModeToggle">
+            <button class="em-btn active" data-mode="paper">PAPER</button>
+            <button class="em-btn em-live" data-mode="live">LIVE PROD</button>
+          </div>
+        </div>
+
+        <div class="live-warning-bar hidden" id="liveWarningBar">
+          ⚠ LIVE INDIA PRODUCTION — REAL FUNDS AT RISK
+        </div>
+
+        <!-- LIVE FUND BALANCE CARD -->
+        <div class="fund-strip" id="fundStrip">
+          <div class="fund-cell">
+            <span class="fund-lbl">FUND BALANCE</span>
+            <span class="fund-val amber" id="fundBalVal">--</span>
+          </div>
+          <div class="fund-cell">
+            <span class="fund-lbl">AVAILABLE</span>
+            <span class="fund-val green" id="fundAvailVal">--</span>
+          </div>
+          <div class="fund-cell">
+            <span class="fund-lbl">USED MARGIN</span>
+            <span class="fund-val" id="fundMarginVal">--</span>
+          </div>
+        </div>
+
+        <div class="exec-body">
+          <!-- SYMBOL & LIVE MARKET HEADER -->
+          <div class="exec-card exec-sym-card">
+            <div class="exec-sym-left">
+              <span class="exec-sym" id="execSymbol">BTCUSD</span>
+              <span class="exec-route" id="execRouteBadge">DIRECT API</span>
+            </div>
+            <div class="exec-sym-right">
+              <span class="exec-px-lbl">LAST PRICE</span>
+              <span class="exec-px" id="execLivePx">--</span>
+            </div>
+          </div>
+
+          <!-- SIDE SELECTOR -->
+          <div class="side-toggle">
+            <button class="side-btn side-buy active" data-side="buy" id="btnSideBuy">BUY / LONG</button>
+            <button class="side-btn side-sell" data-side="sell" id="btnSideSell">SELL / SHORT</button>
+          </div>
+
+          <!-- ORDER TYPE & LEVERAGE -->
+          <div class="exec-card">
+            <div class="exec-grid-2">
+              <div class="field-group">
+                <label>ORDER TYPE</label>
+                <select id="ordType">
+                  <option value="limit_order">LIMIT</option>
+                  <option value="market_order">MARKET</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label id="ordLeverageLabel">LEVERAGE (MAX --)</label>
+                <select id="ordLeverage" title="Dynamic per-scrip leverage defined by Delta Exchange">
+                  <option value="20" selected>20x</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- ENTRY / LIMIT PRICE -->
+            <div class="field-group" id="limitPriceGroup">
+              <div class="field-label-row">
+                <label>ENTRY / LIMIT PRICE</label>
+                <div class="mini-fill-btns">
+                  <button class="micro-btn" id="btnFillBid">BID</button>
+                  <button class="micro-btn" id="btnFillLast">LAST</button>
+                  <button class="micro-btn" id="btnFillAsk">ASK</button>
+                  <button class="micro-btn amber" id="btnFillPatEntry">PAT E</button>
+                </div>
+              </div>
+              <input type="number" id="ordLimitPrice" step="any" placeholder="Enter limit price..." />
+            </div>
+
+            <!-- QUANTITY / CONTRACTS + % FUND BUTTONS -->
+            <div class="field-group">
+              <div class="field-label-row">
+                <label>CONTRACTS (SIZE)</label>
+                <span class="size-est-hint" id="ordSizeHint">--</span>
+              </div>
+              <input type="number" id="ordSize" value="1" min="1" step="1" />
+              <div class="pct-btn-grid">
+                <button class="chip-btn pct-chip" data-fund-pct="10">10%</button>
+                <button class="chip-btn pct-chip" data-fund-pct="25">25%</button>
+                <button class="chip-btn pct-chip" data-fund-pct="50">50%</button>
+                <button class="chip-btn pct-chip" data-fund-pct="100">100%</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- BRACKET RISK MANAGEMENT (SL & TARGET) -->
+          <div class="bracket-box">
+            <div class="bracket-hdr">
+              <span>RISK PARAMETERS (SL &amp; TARGET)</span>
+              <select id="ordTriggerMethod" class="micro-select" title="Stop Trigger Method">
+                <option value="mark_price">MARK PX</option>
+                <option value="last_traded_price">LAST PX</option>
+                <option value="spot_price">SPOT PX</option>
+              </select>
+            </div>
+
+            <div class="field-group">
+              <div class="field-label-row">
+                <label class="red">STOP LOSS PRICE</label>
+                <span class="pct-hint red" id="slPctHint">--</span>
+              </div>
+              <input type="number" id="ordStopLoss" step="any" placeholder="Stop-loss trigger price..." />
+            </div>
+
+            <div class="field-group">
+              <div class="field-label-row">
+                <label class="green">TAKE PROFIT / TARGET</label>
+                <div class="mini-fill-btns">
+                  <button class="micro-btn green" id="btnUseT1">T1</button>
+                  <button class="micro-btn green" id="btnUseT2">T2</button>
+                  <span class="pct-hint green" id="tpPctHint">--</span>
+                </div>
+              </div>
+              <input type="number" id="ordTakeProfit" step="any" placeholder="Target trigger price..." />
+            </div>
+          </div>
+
+          <!-- RISK / REWARD TELEMETRY -->
+          <div class="rr-bar">
+            <div class="rr-cell">
+              <span class="rr-lbl">R:R RATIO</span>
+              <span class="rr-val amber" id="rrRatio">--</span>
+            </div>
+            <div class="rr-cell">
+              <span class="rr-lbl">RISK / CONT</span>
+              <span class="rr-val red" id="rrRisk">--</span>
+            </div>
+            <div class="rr-cell">
+              <span class="rr-lbl">REWARD / CONT</span>
+              <span class="rr-val green" id="rrReward">--</span>
+            </div>
+          </div>
+
+          <div class="pattern-ref-tag hidden" id="patternRefTag"></div>
+
+          <div class="exec-submit-wrap">
+            <button class="submit-order-btn buy" id="btnSubmitOrder">
+              SUBMIT BUY BRACKET (PAPER)
+            </button>
+            <div class="order-feedback hidden" id="orderFeedback"></div>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </main>
+  </div><!-- /#futuresView -->
+
+  <!-- ====================================================================== -->
+  <!-- VIEW 2: F4 FULL-SCREEN FnO STRATEGY WORKSPACE (OPTIONS & PERPETUAL FUTURES) -->
+  <!-- ====================================================================== -->
+  <section class="opt-fullscreen-view hidden" id="optionsView">
+    <!-- TOP MASTER STATUS, MODE & ACTION BAR -->
+    <div class="opt-fs-header" id="optMasterBar">
+      <div class="opt-fs-title-wrap">
+        <div class="opt-pulse-ring"><span class="led led-off" id="optModalLed"></span></div>
+        <div class="opt-fs-title-text">
+          <div class="algo-master-title" id="optMasterStatus">FnO STRATEGY: IDLE</div>
+          <div class="algo-master-sub" id="optMasterSub">Futures &amp; Options Strategy Engine (Straddle, Strangle, Long/Short Call, Put &amp; Perpetual Futures) · All Orders Execute at MARKET</div>
+        </div>
+      </div>
+
+      <div class="opt-fs-right-controls">
+        <div class="opt-fs-wallet">
+          <span>AVAIL (<strong id="optExecModePill" class="cyan">PAPER SIM</strong>):</span>
+          <strong class="amber" id="optLiveAvailVal">$100,000.00</strong>
+        </div>
+        <div class="exec-mode-toggle opt-mode-toggle" id="optModeToggle" title="Switch Paper Simulation vs Live India Production">
+          <button class="opt-em-btn active" data-opt-mode="paper" type="button">PAPER</button>
+          <button class="opt-em-btn" data-opt-mode="live" type="button">LIVE PROD</button>
+        </div>
+        <button class="opt-ctrl-btn start" id="btnOptStart" type="button">▶ START</button>
+        <button class="opt-ctrl-btn stop" id="btnOptStop" type="button" disabled>⏸ STOP</button>
+        <button class="opt-ctrl-btn exit" id="btnOptForceExit" type="button" disabled>✕ FORCE EXIT</button>
+        <button class="mini-btn" id="btnOptReset" type="button">↺ RESET</button>
+      </div>
+    </div>
+
+    <!-- GLOBAL DAILY SESSION GUARDRAIL (INDEPENDENT OF CURRENT & UPCOMING CYCLE CONFIG) -->
+    <div class="opt-session-guard-bar" id="optSessionGuardBar">
+      <div class="opt-sess-guard-left">
+        <span class="opt-sess-guard-title amber" title="BTC daily session: 5:30 PM IST to 5:30 PM IST">DAILY MAX SLs</span>
+        <span class="opt-scope-pill global-scope" title="Applies globally across the entire 5:30 PM–5:30 PM IST session, independent of current &amp; upcoming cycle rules">GLOBAL · ALL CYCLES</span>
+        <span class="opt-sess-guard-hint" id="optSessionHint">5:30 PM–5:30 PM IST · Resumes 5:31 PM</span>
+      </div>
+      <div class="opt-sess-guard-right">
+        <span class="opt-rule-badge locked" id="optSessionSlBadge">UNLIMITED</span>
+        <div class="opt-mini-in opt-sess-max-in" title="Pause algo after N Stop Losses in current 5:30 PM–5:30 PM IST session (0 = Unlimited)">
+          <span>MAX SL</span>
+          <input type="number" id="optMaxSessionSls" value="0" min="0" max="20" step="1" />
+        </div>
+        <button class="micro-btn opt-reenter-btn active opt-sess-resume-btn" id="btnOptSessionAutoResume" type="button" title="Auto-start fresh next BTC session at 5:31 PM IST">⏰ 5:31 PM: ON</button>
+        <div class="opt-mini-in opt-cross-lock-wrap" id="optCrossLockWrap" title="Cross-Strategy Symbol Lock between F4 FnO and F3 ALGO">
+          <span>CROSS-LOCK</span>
+          <select id="optCrossLockSelect" class="opt-cross-lock-select" aria-label="Cross-Strategy Symbol Lock">
+            <option value="lock">LOCK (1 STRAT/SYM)</option>
+            <option value="allow_both">ALLOW BOTH</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <!-- MAIN 2-COLUMN STRATEGY BUILDER -->
+    <div class="opt-fs-builder">
+      <!-- LEFT PANEL: CONTRACT SPECIFICATION, EXPIRY & 2-LEG SELECTION -->
+      <div class="bb-panel opt-fs-card">
+        <div class="panel-hdr">
+          <div class="panel-hdr-left">
+            <span class="panel-title">1. CONTRACT SPECIFICATION, EXPIRY &amp; LEG SELECTION</span>
+          </div>
+          <div class="panel-hdr-right">
+            <span class="opt-spot-pill">SPOT: <strong id="optSpotVal">--</strong></span>
+            <button class="micro-btn opt-autoref-btn active" id="btnOptToggleAutoRefresh" type="button" title="Start / Stop 15-second live price &amp; strike auto-refresh">⟳ AUTO 15s: ON (15s)</button>
+            <button class="micro-btn" id="btnOptRefreshChain" type="button">↻ NOW</button>
+          </div>
+        </div>
+        <div class="opt-fs-card-body">
+          <!-- ROW 1: ASSET | STRATEGY | STRIKE PRESET | SIDE | LEV (ON SELL) -->
+          <div class="opt-clean-row-4" id="optRow1">
+            <div class="p-field opt-compact-field">
+              <label for="optUnderlyingSelect">ASSET</label>
+              <select id="optUnderlyingSelect">
+                <option value="BTC">BTC</option>
+                <option value="ETH">ETH</option>
+                <option value="XAUT">XAUT</option>
+              </select>
+            </div>
+            <div class="p-field opt-compact-field">
+              <label for="optTypeSelect">STRATEGY</label>
+              <select id="optTypeSelect">
+                <optgroup label="2-LEG OPTIONS">
+                  <option value="straddle">STRADDLE (CE+PE)</option>
+                  <option value="strangle">STRANGLE (CE+PE)</option>
+                </optgroup>
+                <optgroup label="1-LEG OPTIONS">
+                  <option value="long_call">LONG CALL (BUY CE)</option>
+                  <option value="long_put">LONG PUT (BUY PE)</option>
+                  <option value="short_call">SHORT CALL (SELL CE)</option>
+                  <option value="short_put">SHORT PUT (SELL PE)</option>
+                </optgroup>
+                <optgroup label="PERPETUAL FUTURES">
+                  <option value="long_future">LONG FUTURE (BUY PERP)</option>
+                  <option value="short_future">SHORT FUTURE (SELL PERP)</option>
+                </optgroup>
+              </select>
+            </div>
+            <div class="p-field opt-compact-field">
+              <label for="optOtmSelect">STRIKE PRESET</label>
+              <select id="optOtmSelect">
+                <option value="0">ATM (0%)</option>
+                <option value="1">±1% OTM</option>
+                <option value="2">±2% OTM</option>
+                <option value="3">±3% OTM</option>
+                <option value="5">±5% OTM</option>
+                <option value="custom">Custom</option>
+              </select>
+            </div>
+            <div class="p-field opt-compact-field">
+              <label id="optSideLabel">SIDE (2 LEGS)</label>
+              <div class="opt-pill-group opt-side-seg" id="optSideGroup">
+                <button class="opt-pill active buy-pill" data-opt-side="buy" type="button" title="Buy Call + Buy Put (Net Long)">BUY</button>
+                <button class="opt-pill sell-pill" data-opt-side="sell" type="button" title="Sell Call + Sell Put (Net Short · Up to 200x Leverage on BTC 0/1 DTE)">SELL</button>
+              </div>
+            </div>
+            <div class="p-field opt-compact-field opt-lev-field hidden" id="optLevField" title="Short Leverage for both Call &amp; Put legs (clamped to Delta India contract max)">
+              <label for="optLevInput">LEV <span class="opt-lev-max" id="optLevMaxBadge">MAX 200x</span></label>
+              <div class="opt-lev-input-wrap">
+                <input type="number" id="optLevInput" class="opt-lev-num" min="1" max="200" step="1" value="100" aria-label="Short Leverage Multiplier" />
+                <span class="opt-lev-x">x</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- ROW 2: EXPIRY TYPE | SETTLEMENT CONTRACT -->
+          <div class="opt-clean-row-2" id="optExpiryRow">
+            <div class="p-field opt-compact-field">
+              <label for="optExpiryBucketSelect">EXPIRY TYPE</label>
+              <select id="optExpiryBucketSelect">
+                <option value="0dte">0 DTE</option>
+                <option value="1dte">1 DTE</option>
+                <option value="2dte">2 DTE</option>
+                <option value="weekly">WEEKLY</option>
+                <option value="monthly">MONTHLY</option>
+              </select>
+            </div>
+            <div class="p-field opt-compact-field">
+              <label for="optExpirySelect">SETTLEMENT CONTRACT</label>
+              <select id="optExpirySelect"></select>
+            </div>
+          </div>
+
+          <!-- ROW 3: CALL LEG (CE) | PUT LEG (PE) -->
+          <div class="opt-legs-grid" id="optLegsGrid">
+            <div class="p-field opt-compact-field" id="optCallField">
+              <label class="green" for="optCallSelect">CALL LEG (CE)</label>
+              <select id="optCallSelect"></select>
+            </div>
+            <div class="p-field opt-compact-field" id="optPutField">
+              <label class="red" for="optPutSelect">PUT LEG (PE)</label>
+              <select id="optPutSelect"></select>
+            </div>
+          </div>
+
+          <!-- LIVE CONTRACT SPEC & COMBINED QUOTE CARD -->
+          <div class="opt-spec-card" id="optSpecCard">
+            <div class="opt-spec-legs">
+              <div class="opt-spec-row hidden" id="optSpecFutRow">
+                <span class="opt-spec-badge fut">FUT</span>
+                <strong id="optSpecFutSym">--</strong>
+                <span class="opt-spec-px" id="optSpecFutPx">B:-- / A:-- / LTP:--</span>
+              </div>
+              <div class="opt-spec-row" id="optSpecCallRow">
+                <span class="opt-spec-badge ce">CE</span>
+                <strong id="optSpecCallSym">--</strong>
+                <span class="opt-spec-px" id="optSpecCallPx">B:-- / A:-- / LTP:--</span>
+              </div>
+              <div class="opt-spec-row" id="optSpecPutRow">
+                <span class="opt-spec-badge pe">PE</span>
+                <strong id="optSpecPutSym">--</strong>
+                <span class="opt-spec-px" id="optSpecPutPx">B:-- / A:-- / LTP:--</span>
+              </div>
+            </div>
+            <div class="opt-spec-footer">
+              <div class="opt-spec-highlight-row">
+                <span><span id="optSpecDirBadge"></span> <span id="optSpecCombLbl">ENTRY (ASK) / EXIT (BID)</span>: <strong class="amber" id="optSpecCombPx">--</strong></span>
+                <span><span id="optSpecLotCostLbl">1 LOT COST</span>: <strong class="cyan" id="optSpecLotCost">--</strong></span>
+              </div>
+              <div class="opt-spec-meta" id="optSpecMeta">
+                Contract Value: -- · Tick: -- · Order Type: MARKET (2 Legs)
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT PANEL: LADDER TRANCHES, CAPITAL ALLOCATION & EXIT/SL RULES -->
+      <div class="bb-panel opt-fs-card">
+        <div class="panel-hdr">
+          <div class="panel-hdr-left">
+            <span class="panel-title">2. LADDER, ALLOCATION &amp; EXIT RULES</span>
+            <span class="opt-scope-pill hidden" id="optPanel2ScopeBadge" title="Edits in this panel apply only to the upcoming cycle and never amend the running position">UPCOMING CYCLE ONLY</span>
+          </div>
+          <div class="panel-hdr-right">
+            <div class="opt-px-switch" id="optPriceSourceGroup" title="Spread Pricing Basis: BID/ASK uses Ask for Buy &amp; Bid for Sell; LTP uses Last Traded Price">
+              <button class="opt-px-btn active" data-opt-px="bid_ask" type="button">BID/ASK</button>
+              <button class="opt-px-btn" data-opt-px="ltp" type="button">LTP</button>
+            </div>
+            <button class="micro-btn opt-reenter-btn active" id="btnOptAutoReenter" type="button" title="Automatically re-enter a fresh strategy at prevailing underlying rate after TP/SL exit while in START mode">↻ AUTO RE-ENTER: ON</button>
+          </div>
+        </div>
+        <div class="opt-fs-card-body">
+          <div class="opt-row-3">
+            <div class="p-field" style="margin:0;">
+              <label id="optEntrySpreadLbl">ENTRY SPREAD (0 = IMMEDIATE MKT)</label>
+              <div style="display:flex; gap:4px;">
+                <input type="number" id="optEntrySpread" step="any" min="0" placeholder="0 = Immediate" style="flex:1; min-width:0;" />
+                <button class="micro-btn" id="btnOptUseLiveSpread" type="button" title="Copy current live combined spread">LIVE</button>
+              </div>
+            </div>
+            <div class="p-field" style="margin:0;">
+              <label>TRANCHES (N · Avail/N → Avail/1)</label>
+              <input type="number" id="optMaxTranches" value="3" min="1" max="10" step="1" />
+            </div>
+            <div class="p-field" style="margin:0;">
+              <label>CORRECTION % PER TRANCHE</label>
+              <input type="number" id="optLadderStepPct" value="10" min="0.1" max="90" step="0.1" />
+            </div>
+          </div>
+
+          <!-- LIVE CAPITAL ALLOCATION PREVIEW -->
+          <div class="algo-size-preview opt-alloc-box" id="optAllocPreview">
+            Loading available funds &amp; tranche schedule...
+          </div>
+
+          <!-- COMBINED EXIT & STOP LOSS RULES (2×2 MATRIX) -->
+          <div class="opt-exit-block">
+            <div class="opt-exit-grid">
+              <div class="opt-exit-row">
+                <div class="opt-exit-lbl">
+                  <span class="green" style="font-weight:700;">PROFIT TARGET (TP)</span>
+                  <span class="opt-rule-badge ok">✓ ACTIVE ANYTIME</span>
+                </div>
+                <div class="opt-exit-inputs">
+                  <select id="optTpMode">
+                    <option value="pct">% of Combined Cost</option>
+                    <option value="pnl">$ P&amp;L Value (USD)</option>
+                  </select>
+                  <input type="number" id="optTpValue" value="20" min="0" step="0.5" />
+                </div>
+              </div>
+
+              <div class="opt-exit-row">
+                <div class="opt-exit-lbl">
+                  <span class="red" style="font-weight:700;">STOP LOSS (SL)</span>
+                  <span class="opt-rule-badge locked" id="optSlRuleBadge">WAITING FOR ALL TRANCHES</span>
+                </div>
+                <div class="opt-exit-inputs">
+                  <select id="optSlMode">
+                    <option value="pct">% of Combined Cost</option>
+                    <option value="pnl">$ P&amp;L Value (USD)</option>
+                  </select>
+                  <input type="number" id="optSlValue" value="25" min="0" step="0.5" />
+                </div>
+              </div>
+            </div>
+
+            <!-- TRAILING PROFIT SL (PER-CYCLE) -->
+            <div class="opt-extra-rules-grid opt-single-subrule">
+              <div class="opt-subrule-box">
+                <div class="opt-exit-lbl">
+                  <label class="opt-tsl-check" for="optTslEnabled" title="Locks in profit automatically if the trade pulls back from its peak profit">
+                    <input type="checkbox" id="optTslEnabled" />
+                    <span class="cyan" style="font-weight:700;">TRAILING PROFIT SL</span>
+                  </label>
+                  <span class="opt-rule-badge locked" id="optTslBadge">OFF</span>
+                </div>
+                <div class="opt-subrule-inputs">
+                  <div class="opt-mini-in" title="Profit % required to begin trailing (e.g. 10 = starts trailing once profit hits +10%)">
+                    <span>START +%</span>
+                    <input type="number" id="optTslActivate" value="10" min="0" max="500" step="0.5" />
+                  </div>
+                  <div class="opt-mini-in" title="Max profit pullback % allowed from peak before exiting (e.g. 5 = exits if profit drops 5% from peak)">
+                    <span>DROP %</span>
+                    <input type="number" id="optTslTrail" value="5" min="0.5" max="100" step="0.5" />
+                  </div>
+                </div>
+                <div class="opt-subrule-hint" id="optTslHint">Starts at +10% profit · Exits on 5% pullback from peak</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- LIVE ACTIVE ENTERED CONTRACTS & COMBINED STRATEGY METRICS STRIP -->
+    <div class="opt-kpi-wrapper">
+      <div class="opt-entered-bar hidden" id="optEnteredBar">
+        <span class="opt-entered-tag" id="optEnteredTag">ENTERED POSITION</span>
+        <span class="opt-entered-leg fut hidden" id="optEnteredFutWrap">FUT: <strong id="optEnteredFutSym">--</strong> <span class="opt-leg-q" id="optEnteredFutQ"></span></span>
+        <span class="opt-entered-leg call" id="optEnteredCallWrap">CE: <strong id="optEnteredCallSym">--</strong> <span class="opt-leg-q" id="optEnteredCallQ"></span></span>
+        <span class="opt-entered-plus" id="optEnteredPlus">+</span>
+        <span class="opt-entered-leg put" id="optEnteredPutWrap">PE: <strong id="optEnteredPutSym">--</strong> <span class="opt-leg-q" id="optEnteredPutQ"></span></span>
+        <span class="opt-entered-meta" id="optEnteredMeta"></span>
+        <button class="micro-btn opt-edit-rules-btn" id="btnOptEditRunningRules" type="button" title="Edit Ladder, Allocation &amp; Exit Rules for the currently running cycle only (upcoming cycle rules stay unchanged)">✎ EDIT RULES</button>
+        <button class="micro-btn opt-analytics-inline" id="btnOptAnalyticsInline" type="button" title="Open Payoff Chart, Breakevens &amp; Greeks">📊 ANALYTICS</button>
+      </div>
+      <div class="opt-kpi-strip" id="optKpiStrip">
+        <!-- CLUSTER 1: POSITION & BASIS -->
+        <div class="opt-kpi-cluster">
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl">TRANCHES</span>
+            <strong class="opt-kpi-val" id="optKpiTranches">0 / 3</strong>
+          </div>
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl">TOTAL LOTS</span>
+            <strong class="opt-kpi-val" id="optKpiLots">0</strong>
+          </div>
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl" id="optKpiAvgEntLbl">AVG COMB ENTRY</span>
+            <strong class="opt-kpi-val" id="optKpiAvgEnt">--</strong>
+          </div>
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl" id="optKpiCostLbl">COMBINED COST</span>
+            <strong class="opt-kpi-val" id="optKpiCost">$0.00</strong>
+          </div>
+        </div>
+
+        <!-- CLUSTER 2: LIVE P&L FOCAL BAND -->
+        <div class="opt-kpi-cluster pnl-focus">
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl" id="optKpiLiveCombLbl">LIVE COMB (BID)</span>
+            <strong class="opt-kpi-val amber" id="optKpiLiveComb">--</strong>
+          </div>
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl" id="optKpiPnlLbl">COMBINED PnL</span>
+            <strong class="opt-kpi-val" id="optKpiPnl">$0.00 (0.00%)</strong>
+          </div>
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl" id="optKpiTargetLbl">TARGET SPREAD</span>
+            <strong class="opt-kpi-val green" id="optKpiTargetSpread">--</strong>
+          </div>
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl">EXPECTED PROFIT</span>
+            <strong class="opt-kpi-val green" id="optKpiExpProfit">--</strong>
+          </div>
+        </div>
+
+        <!-- CLUSTER 3: LADDER & RISK GUARDRAILS -->
+        <div class="opt-kpi-cluster">
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl" id="optKpiNextTrigLbl">NEXT LADDER (ASK)</span>
+            <strong class="opt-kpi-val cyan" id="optKpiNextTrig">--</strong>
+          </div>
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl">SL STATE</span>
+            <strong class="opt-kpi-val" id="optKpiSlState">🔒 LOCKED</strong>
+          </div>
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl" id="optKpiSlLbl">SL SPREAD</span>
+            <strong class="opt-kpi-val red" id="optKpiSlSpread">--</strong>
+          </div>
+          <div class="opt-kpi">
+            <span class="opt-kpi-lbl">EXPECTED LOSS</span>
+            <strong class="opt-kpi-val red" id="optKpiExpLoss">--</strong>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- BOTTOM FULL-HEIGHT TRACKING DECK: PER-TRANCHE TABLE + EVENT LOG -->
+    <div class="opt-fs-tables">
+      <div class="bb-panel opt-fs-table-panel">
+        <div class="panel-hdr">
+          <div class="panel-hdr-left">
+            <span class="panel-title">PER-TRANCHE EXECUTION &amp; LIVE P&amp;L TRACKER</span>
+          </div>
+          <div class="panel-hdr-right">
+            <span class="opt-tranche-contracts" id="optTrancheContractsLbl"></span>
+          </div>
+        </div>
+        <div class="opt-fs-table-scroll">
+          <table class="bb-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>DATE &amp; TIME</th>
+                <th>ALLOCATION</th>
+                <th class="num">LOTS</th>
+                <th class="num">CALL FILL</th>
+                <th class="num">PUT FILL</th>
+                <th class="num">COMB ENTRY</th>
+                <th class="num">LIVE COMB</th>
+                <th class="num">COST ($)</th>
+                <th class="num">TRANCHE PnL</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyOptTranches">
+              <tr><td colspan="10" class="empty-td">No tranches entered yet. Click ▶ START to deploy strategy at MARKET.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="bb-panel opt-fs-table-panel">
+        <div class="panel-hdr">
+          <div class="panel-hdr-left">
+            <span class="panel-title">STRATEGY EVENT &amp; EXECUTION LOG</span>
+          </div>
+        </div>
+        <div class="opt-fs-table-scroll">
+          <table class="bb-table">
+            <thead>
+              <tr>
+                <th style="width:118px;">DATE &amp; TIME</th>
+                <th style="width:128px;">EVENT</th>
+                <th>DETAILS</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyOptLogs">
+              <tr><td colspan="3" class="empty-td">Strategy idle.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- MODAL: F1 SCANNER PARAMETERS -->
+  <div class="bb-modal-backdrop hidden" id="modalParams">
+    <div class="bb-modal">
+      <div class="modal-hdr">
+        <span>F1 // SCANNER &amp; BACKTEST PARAMETERS</span>
+        <button class="modal-close" data-close="modalParams">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="param-sec">
+          <h4>SETUP FILTERS &amp; WINDOW</h4>
+          <label class="p-row"><input type="checkbox" id="cfg_bull_on" checked /> Bullish / Long Setups</label>
+          <label class="p-row"><input type="checkbox" id="cfg_bear_on" checked /> Bearish / Short Setups</label>
+          <label class="p-row"><input type="checkbox" id="cfg_inc_on" checked /> Forming / In-Process Setups</label>
+          <div class="p-inline">
+            <label><input type="checkbox" id="cfg_use_lookback" /> Limit Lookback Bars</label>
+            <input type="number" id="cfg_lookback_bars" value="200" min="20" max="500" />
+          </div>
+          <div class="p-inline">
+            <label>Candles to Fetch</label>
+            <input type="number" id="cfg_candle_limit" value="500" min="100" max="1500" step="50" />
+          </div>
+          <div class="p-inline">
+            <label>Max Hold Bars (Timeout)</label>
+            <input type="number" id="cfg_sfc_max_hold" value="48" min="5" max="300" step="1" />
+          </div>
+        </div>
+        <div class="param-sec" style="margin-top:10px;">
+          <h4>LEVERAGE (DELTA EXCHANGE · <span id="cfgLevSymbol">BTCUSD</span>)</h4>
+          <div class="p-inline">
+            <label id="cfgLevLabel" for="cfg_leverage">Order Leverage (Max 200x)</label>
+            <select id="cfg_leverage" style="min-width:96px;"></select>
+          </div>
+          <div id="cfgLevHint" style="font-size:10px; color:var(--txt-dim); margin-top:4px;">
+            Delta Exchange allowed tiers for active scrip
+          </div>
+        </div>
+      </div>
+      <div class="modal-ftr">
+        <button class="mini-btn" id="btnResetParams">RESET DEFAULTS</button>
+        <button class="bb-go-btn" id="btnApplyParams">APPLY &amp; RESCAN &lt;GO&gt;</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: F2 MULTI-SYMBOL WATCHLIST SCANNER -->
+  <div class="bb-modal-backdrop hidden" id="modalWatchlist">
+    <div class="bb-modal bb-modal-lg">
+      <div class="modal-hdr">
+        <span id="wlModalTitle">F2 // MULTI-SYMBOL MARKET SCANNER (DELTA INDIA PROD)</span>
+        <button class="modal-close" data-close="modalWatchlist">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="wl-toolbar">
+          <div class="wl-tool-group">
+            <span class="tf-label">SETUP:</span>
+            <div class="model-switch" id="wlModelSwitch" title="Choose setup model to scan across symbols">
+              <button class="wl-mdl-btn active" data-wl-model="sfc3" type="button">SFC 3 BASE</button>
+              <button class="wl-mdl-btn" data-wl-model="breakout" type="button">N-BAR BRK</button>
+            </div>
+          </div>
+          <div class="wl-tool-group">
+            <span class="tf-label">TIMEFRAME:</span>
+            <select id="wlTimeframeSelect" class="wl-tf-select" title="Time interval for multi-symbol scan">
+              <option value="1m">1m</option>
+              <option value="3m">3m</option>
+              <option value="5m">5m</option>
+              <option value="15m" selected>15m</option>
+              <option value="30m">30m</option>
+              <option value="1h">1h</option>
+              <option value="2h">2h</option>
+              <option value="4h">4h</option>
+              <option value="6h">6h</option>
+              <option value="12h">12h</option>
+              <option value="1d">1d</option>
+              <option value="1w">1w</option>
+            </select>
+          </div>
+          <div class="wl-brk-controls hidden" id="wlBreakoutControls">
+            <div class="sfc-inline-field" title="Flexible number of range candles (N) — breakout checked on candle N+1">
+              <label for="wlBrkCandles">CANDLES</label>
+              <input type="number" id="wlBrkCandles" value="3" min="2" max="50" step="1" />
+              <div class="sfc-stepper">
+                <button type="button" class="sfc-step-btn" data-wl-step="wlBrkCandles" data-step-dir="up" aria-label="Increase Screener Candles">▲</button>
+                <button type="button" class="sfc-step-btn" data-wl-step="wlBrkCandles" data-step-dir="down" aria-label="Decrease Screener Candles">▼</button>
+              </div>
+            </div>
+            <div class="rr-preset-group" title="Quick Candle Count Presets">
+              <button class="wl-n-preset-btn active" data-wl-n="3" type="button">3</button>
+              <button class="wl-n-preset-btn" data-wl-n="4" type="button">4</button>
+              <button class="wl-n-preset-btn" data-wl-n="5" type="button">5</button>
+              <button class="wl-n-preset-btn" data-wl-n="7" type="button">7</button>
+            </div>
+            <div class="sfc-inline-field" title="Target 1 Risk-to-Reward Ratio (1 : X)">
+              <label for="wlBrkRr">R:R 1:</label>
+              <input type="number" id="wlBrkRr" value="2.0" min="0.5" max="20" step="0.1" />
+              <div class="sfc-stepper">
+                <button type="button" class="sfc-step-btn" data-wl-step="wlBrkRr" data-step-dir="up" aria-label="Increase Screener R:R">▲</button>
+                <button type="button" class="sfc-step-btn" data-wl-step="wlBrkRr" data-step-dir="down" aria-label="Decrease Screener R:R">▼</button>
+              </div>
+            </div>
+            <div class="sfc-inline-field" title="Optional Target 2 R:R (0 = Off)">
+              <label for="wlBrkRrT2">T2 1:</label>
+              <input type="number" id="wlBrkRrT2" value="3.0" min="0" max="30" step="0.5" />
+              <div class="sfc-stepper">
+                <button type="button" class="sfc-step-btn" data-wl-step="wlBrkRrT2" data-step-dir="up" aria-label="Increase Screener T2 R:R">▲</button>
+                <button type="button" class="sfc-step-btn" data-wl-step="wlBrkRrT2" data-step-dir="down" aria-label="Decrease Screener T2 R:R">▼</button>
+              </div>
+            </div>
+            <div class="sfc-inline-field" title="Stop Loss Buffer % beyond N-candle Low/High (0 = exact)">
+              <label for="wlBrkSlBuf">SL%</label>
+              <input type="number" id="wlBrkSlBuf" value="0" min="0" max="2" step="0.01" />
+              <div class="sfc-stepper">
+                <button type="button" class="sfc-step-btn" data-wl-step="wlBrkSlBuf" data-step-dir="up" aria-label="Increase Screener SL Buffer %">▲</button>
+                <button type="button" class="sfc-step-btn" data-wl-step="wlBrkSlBuf" data-step-dir="down" aria-label="Decrease Screener SL Buffer %">▼</button>
+              </div>
+            </div>
+          </div>
+          <span class="wl-rr-badge hidden" id="wlRrBadge">R:R 1:2</span>
+        </div>
+        <div class="wl-controls">
+          <input type="text" id="wlSymbolsInput" value="BTCUSD,ETHUSD,SOLUSD,XRPUSD,BNBUSD,DOGEUSD,ADAUSD,SUIUSD" />
+          <button class="bb-go-btn" id="btnRunWatchlist">SCAN ALL &lt;GO&gt;</button>
+        </div>
+        <div class="wl-table-wrap">
+          <table class="bb-table">
+            <thead>
+              <tr>
+                <th>SYMBOL</th>
+                <th class="num">LAST PRICE</th>
+                <th class="num">TOTAL</th>
+                <th class="num">LIVE</th>
+                <th class="num">FORMING</th>
+                <th class="num">CONCLUDED</th>
+                <th class="num">T1 WIN %</th>
+                <th>TOP ACTIVE / FORMING SETUP</th>
+                <th class="act">OPEN</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyWatchlist">
+              <tr><td colspan="9" class="empty-td">Click SCAN ALL to scan multiple Delta India symbols simultaneously.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: F5 DELTA EXCHANGE MCP BRIDGE -->
+  <div class="bb-modal-backdrop hidden" id="modalMcp">
+    <div class="bb-modal">
+      <div class="modal-hdr">
+        <span>F5 // DELTA EXCHANGE MCP BRIDGE (INDIA_PROD)</span>
+        <button class="modal-close" data-close="modalMcp">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="mcp-status-banner" id="mcpStatusBanner">Status: Checking...</div>
+        <div class="p-field">
+          <label>MCP Transport Mode</label>
+          <select id="mcpTransport">
+            <option value="http">Streamable HTTP / SSE (Remote or Local MCP Proxy)</option>
+            <option value="stdio">Local Stdio Subprocess (uvx delta-exchange-mcp)</option>
+          </select>
+        </div>
+        <div class="p-field" id="mcpHttpGroup">
+          <label>MCP HTTP Endpoint URL</label>
+          <input type="text" id="mcpRemoteUrl" value="https://mcp.delta.exchange/mcp" />
+        </div>
+        <div class="p-field hidden" id="mcpStdioGroup">
+          <label>Stdio Command &amp; Args (DELTA_ENVIRONMENT=india_prod)</label>
+          <input type="text" id="mcpStdioCmd" value="uvx delta-exchange-mcp" />
+        </div>
+        <div class="mcp-actions">
+          <button class="bb-go-btn" id="btnConnectMcp">CONNECT &amp; DISCOVER TOOLS</button>
+          <a class="mini-btn" href="https://mcp.delta.exchange/docs" target="_blank" rel="noopener">MCP DOCS ↗</a>
+        </div>
+        <div class="sub-hdr" style="margin-top:12px;">DISCOVERED MCP TOOLS</div>
+        <div class="mcp-tools-list" id="mcpToolsList">No MCP tools discovered yet.</div>
+        <div class="sub-hdr" style="margin-top:12px;">MCP CLIENT CONFIG (INDIA_PROD)</div>
+        <pre class="code-box" id="mcpConfigSnippet"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: F6 DELTA INDIA API CREDENTIALS -->
+  <div class="bb-modal-backdrop hidden" id="modalKeys">
+    <div class="bb-modal">
+      <div class="modal-hdr">
+        <span>F6 // DELTA EXCHANGE INDIA PRODUCTION API KEYS</span>
+        <button class="modal-close" data-close="modalKeys">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="info-note">
+          Public market data, live WebSocket candles, symbol search, setup scanning, and Paper Trading work <strong>without API keys</strong>.
+          Add your Delta Exchange India Production API Key &amp; Secret here (stored in server memory only) to enable <strong>LIVE PROD</strong> trading and account queries.
+        </div>
+        <div class="p-field">
+          <label>DELTA_API_KEY (India Production)</label>
+          <input type="password" id="inputApiKey" placeholder="Paste Delta India API Key..." autocomplete="off" />
+        </div>
+        <div class="p-field">
+          <label>DELTA_API_SECRET (India Production)</label>
+          <input type="password" id="inputApiSecret" placeholder="Paste Delta India API Secret..." autocomplete="off" />
+        </div>
+        <div class="modal-ftr" style="padding:12px 0 0 0; border-top:none;">
+          <button class="mini-btn red" id="btnClearKeys">CLEAR KEYS</button>
+          <button class="bb-go-btn" id="btnSaveKeys">SAVE TO SESSION &lt;GO&gt;</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PATTERN GEOMETRY INSPECTOR POP-UP -->
+  <div class="bb-modal-backdrop hidden" id="modalInspector">
+    <div class="bb-modal" style="width:540px;">
+      <div class="modal-hdr">
+        <span id="modalInspectorTitle">PATTERN GEOMETRY INSPECTOR</span>
+        <button class="modal-close" data-close="modalInspector">✕</button>
+      </div>
+      <div class="modal-body" id="inspectorBody">
+        <div class="empty-state">Select any setup's INFO CTA to inspect its candle structure, entry, stop loss, and target levels.</div>
+      </div>
+      <div class="modal-ftr">
+        <button class="mini-btn" id="btnInspectFocusChart">FOCUS ON CHART</button>
+        <button class="bb-go-btn" id="btnInspectLoadExec">LOAD TO ORDER PAD &lt;GO&gt;</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT POSITION TP / SL -->
+  <div class="bb-modal-backdrop hidden" id="modalEditTpSl">
+    <div class="bb-modal" style="width:420px;">
+      <div class="modal-hdr">
+        <span id="editTpSlTitle">EDIT TP / SL // POSITION</span>
+        <button class="modal-close" data-close="modalEditTpSl">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="info-note" id="editTpSlMeta">Position details</div>
+        <div class="p-field">
+          <label class="green">TAKE PROFIT (TP USD)</label>
+          <input type="number" id="editTpInput" step="any" placeholder="Leave blank to keep/clear..." />
+        </div>
+        <div class="p-field">
+          <label class="red">STOP LOSS (SL USD)</label>
+          <input type="number" id="editSlInput" step="any" placeholder="Leave blank to keep/clear..." />
+        </div>
+        <div class="modal-ftr" style="padding:12px 0 0 0; border-top:none;">
+          <button class="mini-btn" data-close="modalEditTpSl">CANCEL</button>
+          <button class="bb-go-btn" id="btnSaveTpSl">UPDATE TP / SL &lt;GO&gt;</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: LIVE ORDER CONFIRMATION GUARD -->
+  <div class="bb-modal-backdrop hidden" id="modalConfirmOrder">
+    <div class="bb-modal">
+      <div class="modal-hdr danger-hdr">
+        <span>⚠ CONFIRM LIVE INDIA PRODUCTION ORDER</span>
+        <button class="modal-close" data-close="modalConfirmOrder">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="confirm-summary" id="confirmOrderSummary"></div>
+        <div class="modal-ftr" style="padding:14px 0 0 0; border-top:none;">
+          <button class="mini-btn" data-close="modalConfirmOrder">CANCEL</button>
+          <button class="submit-order-btn sell" style="width:auto; padding:8px 18px;" id="btnConfirmLiveExec">EXECUTE LIVE ORDER</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: F3 ALGO AUTO-EXECUTION & POSITION SIZING -->
+  <div class="bb-modal-backdrop hidden" id="modalAlgo">
+    <div class="bb-modal bb-modal-lg">
+      <div class="modal-hdr">
+        <span>F3 // ALGO AUTO-EXECUTION ENGINE &amp; POSITION SIZING</span>
+        <button class="modal-close" data-close="modalAlgo">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- MASTER ALGO SWITCH BANNER -->
+        <div class="algo-master-bar" id="algoMasterBar">
+          <div class="algo-master-info">
+            <span class="led led-off" id="algoModalLed"></span>
+            <div>
+              <div class="algo-master-title" id="algoMasterStatus">ALGO EXECUTION: DISABLED</div>
+              <div class="algo-master-sub" id="algoMasterSub">Only newly triggered entries after arming will auto-execute with setup SL &amp; Target. Existing history is never replayed.</div>
+            </div>
+          </div>
+          <div class="algo-master-actions">
+            <span class="algo-mode-pill" id="algoExecModePill">PAPER SIM</span>
+            <button class="algo-power-btn off" id="btnAlgoMasterToggle" type="button">ENABLE ALGO</button>
+          </div>
+        </div>
+
+        <div class="algo-grid">
+          <!-- POSITION SIZING (% OF AVAILABLE FUNDS) -->
+          <div class="param-sec">
+            <h4>POSITION SIZING (% OF AVAILABLE FUNDS)</h4>
+            <div class="algo-pct-presets" id="algoPctPresets">
+              <button class="algo-pct-btn" data-algo-pct="5" type="button">5%</button>
+              <button class="algo-pct-btn active" data-algo-pct="10" type="button">10%</button>
+              <button class="algo-pct-btn" data-algo-pct="25" type="button">25%</button>
+              <button class="algo-pct-btn" data-algo-pct="50" type="button">50%</button>
+              <button class="algo-pct-btn" data-algo-pct="75" type="button">75%</button>
+              <button class="algo-pct-btn" data-algo-pct="100" type="button">100%</button>
+            </div>
+            <div class="p-inline" style="margin-top:8px;">
+              <label>Custom % of Available Funds</label>
+              <input type="number" id="algoFundPct" value="10" min="0.5" max="100" step="0.5" />
+            </div>
+            <div class="p-inline" style="margin-top:8px;">
+              <label id="algoLeverageLabel" for="algoLeverage">Algo Leverage (Max 200x)</label>
+              <select id="algoLeverage" style="min-width:96px;"></select>
+            </div>
+            <div class="algo-size-preview" id="algoSizingPreview">
+              Calculating live contract size preview...
+            </div>
+
+            <h4 style="margin-top:12px;">CHART AUTO-EXECUTION</h4>
+            <div class="algo-chart-list" id="algoChartList"></div>
+          </div>
+
+          <!-- EXECUTION RULES & SAFETY GUARDS -->
+          <div class="param-sec">
+            <h4>EXECUTION RULES &amp; SAFETY GUARDS</h4>
+            <div class="p-field">
+              <label>Setup Model Trigger</label>
+              <select id="algoModelScope">
+                <option value="active">Per-Chart Independent Toggles (Recommended)</option>
+                <option value="sfc3">SFC 3 Base Only</option>
+                <option value="breakout">N-Bar Breakout Only</option>
+              </select>
+            </div>
+            <div class="p-field">
+              <label>SFC 3 Base Entry Timing</label>
+              <select id="algoSfcTrigger">
+                <option value="c4_open">C4 Open Immediate (Enter when C4 Opens)</option>
+                <option value="c4_direction">C4 Direction Filter (Wait for C4 Bull/Bear Move)</option>
+              </select>
+            </div>
+            <div class="p-field">
+              <label>Entry Order Type</label>
+              <select id="algoOrderType">
+                <option value="market_order">Market Order (Instant Entry + SL &amp; Target)</option>
+                <option value="limit_order">Limit Order (At Setup Entry + SL &amp; Target)</option>
+              </select>
+            </div>
+            <div class="p-field">
+              <label>Target (Take Profit) Level</label>
+              <select id="algoTargetSlot">
+                <option value="t1">Target 1 (T1 · Active R:R / Fib T1)</option>
+                <option value="t2">Target 2 (T2 · Extended Target)</option>
+              </select>
+            </div>
+            <div class="p-field">
+              <label>Allowed Direction</label>
+              <select id="algoDirFilter">
+                <option value="both">Both Long &amp; Short</option>
+                <option value="long">Long Only</option>
+                <option value="short">Short Only</option>
+              </select>
+            </div>
+            <div class="p-inline">
+              <label>Max Concurrent Positions</label>
+              <input type="number" id="algoMaxPositions" value="3" min="1" max="20" step="1" />
+            </div>
+            <label class="p-row" style="margin-top:6px;">
+              <input type="checkbox" id="algoOnePerSymbol" checked />
+              One Active Position/Order per Symbol
+            </label>
+            <div class="p-field" style="margin-top:8px;">
+              <label for="algoCrossLockSelect">Cross-Strategy Symbol Lock (F3 ALGO ↔ F4 FnO)</label>
+              <select id="algoCrossLockSelect">
+                <option value="lock">Cross-Lock ON — Block Same Symbol (Recommended)</option>
+                <option value="allow_both">Allow Both — Run Independently</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- ALGO EXECUTION LOG -->
+        <div class="algo-log-hdr">
+          <span class="sub-hdr" style="margin:0;">ALGO EXECUTION &amp; SIGNAL LOG</span>
+          <button class="micro-btn" id="btnClearAlgoLog" type="button">CLEAR LOG</button>
+        </div>
+        <div class="algo-log-wrap">
+          <table class="bb-table">
+            <thead>
+              <tr>
+                <th>TIME</th>
+                <th>MODE</th>
+                <th>SYM · TF</th>
+                <th>SETUP</th>
+                <th>SIDE</th>
+                <th class="num">QTY</th>
+                <th class="num">ENTRY</th>
+                <th class="num">SL</th>
+                <th class="num">TARGET</th>
+                <th>STATUS</th>
+              </tr>
+            </thead>
+            <tbody id="tbodyAlgoLog">
+              <tr><td colspan="10" class="empty-td">No algo signals executed yet. Enable Master Algo and toggle AUTO: ON on any chart.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-ftr">
+        <button class="mini-btn red" id="btnAlgoKillSwitch" type="button">DISABLE ALGO</button>
+        <button class="bb-go-btn" id="btnSaveAlgoConfig" type="button">SAVE SETTINGS &lt;GO&gt;</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: LIVE PROD ALGO ARM CONFIRMATION GUARD -->
+  <div class="bb-modal-backdrop hidden" id="modalConfirmLiveAlgo">
+    <div class="bb-modal" style="width:460px;">
+      <div class="modal-hdr danger-hdr">
+        <span>⚠ ARM LIVE INDIA PRODUCTION ALGO EXECUTION</span>
+        <button class="modal-close" data-close="modalConfirmLiveAlgo">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="confirm-summary" id="confirmLiveAlgoSummary"></div>
+        <div class="modal-ftr" style="padding:14px 0 0 0; border-top:none;">
+          <button class="mini-btn" data-close="modalConfirmLiveAlgo" type="button">CANCEL</button>
+          <button class="submit-order-btn sell" style="width:auto; padding:8px 18px;" id="btnConfirmArmLiveAlgo" type="button">ARM LIVE ALGO</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CROSS-STRATEGY SYMBOL LOCK WARNING & ACTION PROMPT -->
+  <div class="bb-modal-backdrop hidden" id="modalCrossLockWarn">
+    <div class="bb-modal" style="width:520px; max-width:94vw;">
+      <div class="modal-hdr danger-hdr">
+        <span>⚠ CROSS-STRATEGY SYMBOL LOCK WARNING</span>
+        <button class="modal-close" data-close="modalCrossLockWarn" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="cross-lock-lead" id="crossLockWarnLead">Activating this strategy conflicts with another active strategy or open position on the same symbol.</div>
+        <div class="confirm-summary cross-lock-warn-list" id="crossLockWarnList"></div>
+        <div class="cross-lock-note" id="crossLockWarnNote"></div>
+        <div class="modal-ftr cross-lock-ftr" style="padding:14px 0 0 0; border-top:none;">
+          <button class="mini-btn" id="btnCrossLockCancel" type="button">CANCEL</button>
+          <button class="mini-btn amber" id="btnCrossLockAllowBoth" type="button">SWITCH TO ALLOW BOTH &amp; CONTINUE</button>
+          <button class="bb-go-btn" id="btnCrossLockPrimary" type="button">PAUSE OTHER &amp; CONTINUE</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: OPTIONS STRATEGY ANALYTICS (PAYOFF CHART, BREAKEVENS & GREEKS) -->
+  <div class="bb-modal-backdrop hidden" id="modalOptAnalytics">
+    <div class="bb-modal bb-modal-analytics">
+      <div class="modal-hdr">
+        <span id="optAnalyticsTitle">📊 STRATEGY ANALYTICS // PAYOFF, POP, LEG P&amp;L &amp; GREEKS</span>
+        <button class="modal-close" data-close="modalOptAnalytics">✕</button>
+      </div>
+      <div class="modal-body opt-analytics-body">
+        <div class="opt-analytics-subbar" id="optAnalyticsSubbar">Loading strategy analytics...</div>
+
+        <!-- BREAKEVEN, PROBABILITY OF PROFIT & RISK SUMMARY STRIP -->
+        <div class="opt-an-kpi-grid">
+          <div class="opt-an-kpi">
+            <span class="opt-kpi-lbl" id="optAnBeLowLbl">LOWER BREAKEVEN (BE-)</span>
+            <strong class="opt-kpi-val cyan" id="optAnBeLow">--</strong>
+          </div>
+          <div class="opt-an-kpi">
+            <span class="opt-kpi-lbl" id="optAnBeHighLbl">UPPER BREAKEVEN (BE+)</span>
+            <strong class="opt-kpi-val cyan" id="optAnBeHigh">--</strong>
+          </div>
+          <div class="opt-an-kpi">
+            <span class="opt-kpi-lbl" id="optAnBeRangeLbl">BREAKEVEN RANGE</span>
+            <strong class="opt-kpi-val amber" id="optAnBeRange">--</strong>
+          </div>
+          <div class="opt-an-kpi" title="Risk-neutral Black-Scholes probability of finishing profitable at expiry using live Spot, IV &amp; Breakevens">
+            <span class="opt-kpi-lbl">PROB. OF PROFIT (POP)</span>
+            <strong class="opt-kpi-val green" id="optAnPop">--</strong>
+          </div>
+          <div class="opt-an-kpi">
+            <span class="opt-kpi-lbl">MAX PROFIT (EXPIRY)</span>
+            <strong class="opt-kpi-val green" id="optAnMaxProfit">--</strong>
+          </div>
+          <div class="opt-an-kpi">
+            <span class="opt-kpi-lbl">MAX LOSS (EXPIRY)</span>
+            <strong class="opt-kpi-val red" id="optAnMaxLoss">--</strong>
+          </div>
+          <div class="opt-an-kpi">
+            <span class="opt-kpi-lbl">TIME TO EXPIRY</span>
+            <strong class="opt-kpi-val" id="optAnDte">--</strong>
+          </div>
+          <div class="opt-an-kpi" title="Annualized Implied Volatility inferred from live option mark price(s)">
+            <span class="opt-kpi-lbl" id="optAnIvLbl">IMPLIED VOL (AVG IV)</span>
+            <strong class="opt-kpi-val amber" id="optAnIv">--</strong>
+          </div>
+        </div>
+
+        <!-- INTERACTIVE PAYOFF CHART CANVAS -->
+        <div class="opt-payoff-panel">
+          <div class="opt-payoff-hdr">
+            <span>STRATEGY PAYOFF DIAGRAM (EXPIRY SOLID · LIVE T+0 DASHED)</span>
+            <span class="opt-payoff-hover" id="optPayoffHoverInfo">Hover chart to inspect PnL at any underlying price</span>
+          </div>
+          <div class="opt-payoff-canvas-wrap">
+            <canvas id="optPayoffCanvas"></canvas>
+          </div>
+        </div>
+
+        <!-- TABBED LEG-WISE P&L / CONSOLIDATED GREEKS PANEL -->
+        <div class="opt-greeks-panel">
+          <div class="opt-an-tabs-hdr">
+            <div class="opt-an-tabs" id="optAnalyticsTabs">
+              <button type="button" class="opt-an-tab active" data-an-tab="pnl">LEG-WISE P&amp;L</button>
+              <button type="button" class="opt-an-tab" data-an-tab="greeks">STRATEGY GREEKS</button>
+            </div>
+            <span class="opt-an-tab-note" id="optAnTabNote">Live leg-by-leg Entry vs Exit P&amp;L</span>
+          </div>
+
+          <div id="optAnPanePnl">
+            <table class="bb-table">
+              <thead>
+                <tr>
+                  <th>LEG / CONTRACT</th>
+                  <th>SIDE · LOTS</th>
+                  <th class="num">AVG ENTRY</th>
+                  <th class="num" id="optAnLivePxHdr">LIVE EXIT PX</th>
+                  <th class="num">COST ($)</th>
+                  <th class="num">LIVE P&amp;L ($)</th>
+                  <th class="num">P&amp;L %</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyOptAnalyticsPnl">
+                <tr><td colspan="7" class="empty-td">Waiting for leg quotes...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div id="optAnPaneGreeks" class="hidden">
+            <table class="bb-table">
+              <thead>
+                <tr>
+                  <th>LEG / STRATEGY</th>
+                  <th class="num">DELTA (Δ)</th>
+                  <th class="num">GAMMA (Γ)</th>
+                  <th class="num">THETA (Θ / DAY)</th>
+                  <th class="num">VEGA (ν)</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyOptAnalyticsGreeks">
+                <tr><td colspan="5" class="empty-td">Waiting for live option Greeks...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT RUNNING CYCLE RULES (STRICTLY ISOLATED FROM UPCOMING CYCLE) -->
+  <div class="bb-modal-backdrop hidden" id="modalOptEditRunningRules">
+    <div class="bb-modal opt-run-edit-modal" style="width:680px; max-width:95vw;">
+      <div class="modal-hdr">
+        <div class="opt-run-hdr-left">
+          <span>✎ EDIT RUNNING CYCLE RULES</span>
+          <span class="opt-run-cyc-pill" id="optRunEditCycleBadge">CYCLE #--</span>
+          <span class="opt-scope-pill running-scope">RUNNING ONLY · UPCOMING UNCHANGED</span>
+        </div>
+        <div class="opt-run-hdr-right">
+          <div class="opt-px-switch" id="optRunPriceSourceGroup" title="Spread Pricing Basis for the running cycle only">
+            <button class="opt-px-btn active" data-opt-run-px="bid_ask" type="button">BID/ASK</button>
+            <button class="opt-px-btn" data-opt-run-px="ltp" type="button">LTP</button>
+          </div>
+          <button class="modal-close" data-close="modalOptEditRunningRules" type="button">✕</button>
+        </div>
+      </div>
+      <div class="modal-body opt-run-edit-body">
+        <div class="opt-run-edit-ctx" id="optRunEditContext">--</div>
+
+        <div class="opt-row-3">
+          <div class="p-field" style="margin:0;">
+            <label id="optRunEntrySpreadLbl"><span id="optRunEntrySpreadTitle">ENTRY SPREAD</span> <span class="opt-run-field-hint" id="optRunEntrySpreadNote">(T1 ENTERED)</span></label>
+            <input type="number" id="optRunEntrySpread" step="any" min="0" placeholder="0 = Immediate" disabled />
+          </div>
+          <div class="p-field" style="margin:0;">
+            <label for="optRunMaxTranches">TRANCHES (N · Avail/N → Avail/1)</label>
+            <input type="number" id="optRunMaxTranches" value="3" min="1" max="10" step="1" />
+          </div>
+          <div class="p-field" style="margin:0;">
+            <label for="optRunLadderStepPct">CORRECTION % PER TRANCHE</label>
+            <input type="number" id="optRunLadderStepPct" value="10" min="0.1" max="90" step="0.1" />
+          </div>
+        </div>
+
+        <div class="algo-size-preview opt-alloc-box" id="optRunAllocPreview">
+          Loading running cycle ladder state...
+        </div>
+
+        <div class="opt-exit-block">
+          <div class="opt-exit-grid">
+            <div class="opt-exit-row">
+              <div class="opt-exit-lbl">
+                <span class="green" style="font-weight:700;">PROFIT TARGET (TP)</span>
+                <span class="opt-rule-badge ok">✓ ACTIVE ANYTIME</span>
+              </div>
+              <div class="opt-exit-inputs">
+                <select id="optRunTpMode">
+                  <option value="pct">% of Combined Cost</option>
+                  <option value="pnl">$ P&amp;L Value (USD)</option>
+                </select>
+                <input type="number" id="optRunTpValue" value="20" min="0" step="0.5" />
+              </div>
+            </div>
+
+            <div class="opt-exit-row">
+              <div class="opt-exit-lbl">
+                <span class="red" style="font-weight:700;">STOP LOSS (SL)</span>
+                <span class="opt-rule-badge locked" id="optRunSlRuleBadge">WAITING FOR ALL TRANCHES</span>
+              </div>
+              <div class="opt-exit-inputs">
+                <select id="optRunSlMode">
+                  <option value="pct">% of Combined Cost</option>
+                  <option value="pnl">$ P&amp;L Value (USD)</option>
+                </select>
+                <input type="number" id="optRunSlValue" value="25" min="0" step="0.5" />
+              </div>
+            </div>
+          </div>
+
+          <div class="opt-extra-rules-grid opt-single-subrule">
+            <div class="opt-subrule-box">
+              <div class="opt-exit-lbl">
+                <label class="opt-tsl-check" for="optRunTslEnabled" title="Locks in profit automatically if the running trade pulls back from its peak profit">
+                  <input type="checkbox" id="optRunTslEnabled" />
+                  <span class="cyan" style="font-weight:700;">TRAILING PROFIT SL</span>
+                </label>
+                <span class="opt-rule-badge locked" id="optRunTslBadge">OFF</span>
+              </div>
+              <div class="opt-subrule-inputs">
+                <div class="opt-mini-in" title="Profit % required to begin trailing">
+                  <span>START +%</span>
+                  <input type="number" id="optRunTslActivate" value="10" min="0" max="500" step="0.5" />
+                </div>
+                <div class="opt-mini-in" title="Max profit pullback % allowed from peak before exiting">
+                  <span>DROP %</span>
+                  <input type="number" id="optRunTslTrail" value="5" min="0.5" max="100" step="0.5" />
+                </div>
+              </div>
+              <div class="opt-subrule-hint" id="optRunTslHint">Starts at +10% profit · Exits on 5% pullback from peak</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-ftr opt-run-edit-ftr">
+          <span class="opt-run-edit-note" id="optRunEditNote">Amends the running cycle immediately. Upcoming cycle rules stay unchanged.</span>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <button class="mini-btn" data-close="modalOptEditRunningRules" type="button">CANCEL</button>
+            <button class="submit-order-btn buy opt-run-save-btn" id="btnSaveRunningRules" type="button">✓ APPLY TO RUNNING CYCLE</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: LIVE PROD OPTIONS STRATEGY CONFIRMATION GUARD -->
+  <div class="bb-modal-backdrop hidden" id="modalConfirmLiveOptions">
+    <div class="bb-modal" style="width:490px;">
+      <div class="modal-hdr danger-hdr">
+        <span>⚠ DEPLOY LIVE INDIA PROD FnO STRATEGY</span>
+        <button class="modal-close" data-close="modalConfirmLiveOptions">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="confirm-summary" id="confirmLiveOptSummary"></div>
+        <div class="modal-ftr" style="padding:14px 0 0 0; border-top:none;">
+          <button class="mini-btn" data-close="modalConfirmLiveOptions" type="button">CANCEL</button>
+          <button class="submit-order-btn sell" style="width:auto; padding:8px 18px;" id="btnConfirmStartLiveOpt" type="button">DEPLOY LIVE STRATEGY</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: F7 REAL-TIME ON-DEMAND CHART VIEWER -->
+  <div class="bb-modal-backdrop hidden" id="modalQuickChart">
+    <div class="bb-modal bb-modal-qchart">
+      <div class="modal-hdr qc-modal-hdr">
+        <span>CHARTS · REAL-TIME</span>
+        <div class="qc-hdr-controls">
+          <div class="qc-draw-bar" id="qcDrawBar" role="toolbar" aria-label="Chart drawing tools">
+            <button class="qc-draw-btn" id="btnQcDrawTrendline" type="button" aria-pressed="false" title="Draw Trendline (click-click or drag)">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+                <line x1="2.5" y1="13" x2="13.5" y2="3"></line>
+                <circle cx="2.5" cy="13" r="1.4" fill="currentColor" stroke="none"></circle>
+                <circle cx="13.5" cy="3" r="1.4" fill="currentColor" stroke="none"></circle>
+              </svg>
+              <span>TRENDLINE</span>
+            </button>
+            <div class="qc-color-group" aria-label="Trendline color">
+              <button class="qc-swatch active" type="button" data-qc-color="#f5a623" style="--sw:#f5a623" title="Amber" aria-label="Amber"></button>
+              <button class="qc-swatch" type="button" data-qc-color="#38bdf8" style="--sw:#38bdf8" title="Cyan" aria-label="Cyan"></button>
+              <button class="qc-swatch" type="button" data-qc-color="#34d399" style="--sw:#34d399" title="Green" aria-label="Green"></button>
+              <button class="qc-swatch" type="button" data-qc-color="#f87171" style="--sw:#f87171" title="Red" aria-label="Red"></button>
+              <button class="qc-swatch" type="button" data-qc-color="#f8fafc" style="--sw:#f8fafc" title="White" aria-label="White"></button>
+              <input type="color" id="qcDrawColor" class="qc-color-input" value="#f5a623" title="Custom trendline color" aria-label="Custom trendline color" />
+            </div>
+            <div class="qc-seg qc-width-seg" id="qcDrawWidthGroup" aria-label="Trendline thickness">
+              <button class="qc-seg-btn" type="button" data-qc-width="1" title="1px thin line">1px</button>
+              <button class="qc-seg-btn active" type="button" data-qc-width="2" title="2px normal line">2px</button>
+              <button class="qc-seg-btn" type="button" data-qc-width="3" title="3px medium line">3px</button>
+              <button class="qc-seg-btn" type="button" data-qc-width="5" title="5px bold line">5px</button>
+            </div>
+            <button class="qc-icon-btn" id="btnQcDelDrawing" type="button" disabled title="Delete selected trendline (Del)" aria-label="Delete selected trendline">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 4h11M6 4V2.5h4V4M4.5 4l.7 9.5h5.6l.7-9.5"></path>
+              </svg>
+            </button>
+            <button class="qc-icon-btn qc-clr-btn" id="btnQcClearDrawings" type="button" disabled title="Clear all trendlines on active chart">CLR</button>
+          </div>
+          <button class="qc-draw-btn qc-ma-btn" id="btnQcMaIndicators" type="button" title="Add / Edit Chart Indicators (Moving Averages, Supertrend &amp; VWAP)">
+            <span>fx INDICATORS</span>
+            <span class="qc-ma-count hidden" id="qcMaCountBadge">0</span>
+          </button>
+          <div class="qc-seg" id="qchartLayoutGroup">
+            <button class="qc-seg-btn" data-qclayout="1" type="button" title="Single chart">1×1</button>
+            <button class="qc-seg-btn active" data-qclayout="2" type="button" title="Two independent charts">1×2</button>
+            <button class="qc-seg-btn" data-qclayout="4" type="button" title="Four independent charts">2×2</button>
+          </div>
+          <span class="qc-live-pill" id="qcWsPill"><span class="led led-off" id="qcWsLed"></span><span id="qcWsStatus">IDLE</span></span>
+          <button class="modal-close" data-close="modalQuickChart" type="button">✕</button>
+        </div>
+      </div>
+
+      <div class="qc-grid qc-layout-2" id="qchartGrid">
+        <!-- PANE 0 -->
+        <div class="qc-pane" data-qc-idx="0">
+          <div class="qc-pane-hdr">
+            <div class="qc-sym-wrap">
+              <input type="text" class="qc-sym-input" data-qc-sym="0" value="BTCUSD" placeholder="Search scrip..." spellcheck="false" autocomplete="off" aria-label="Chart 1 symbol" />
+              <div class="qc-sym-dd hidden" data-qc-dd="0"></div>
+            </div>
+            <select class="qc-tf-select" data-qc-tf="0" aria-label="Chart 1 timeframe">
+              <option value="1m">1m</option><option value="3m">3m</option><option value="5m" selected>5m</option>
+              <option value="15m">15m</option><option value="30m">30m</option><option value="1h">1h</option>
+              <option value="2h">2h</option><option value="4h">4h</option><option value="6h">6h</option>
+              <option value="12h">12h</option><option value="1d">1d</option><option value="1w">1w</option>
+            </select>
+            <span class="qc-px" data-qc-px="0">--</span>
+            <span class="qc-chg" data-qc-chg="0"></span>
+            <span class="qc-ohlc" data-qc-ohlc="0"></span>
+            <button class="micro-btn qc-fit-btn" data-qc-fit="0" type="button" title="Fit recent candles">FIT</button>
+          </div>
+          <div class="qc-canvas-wrap">
+            <canvas id="qchartCanvas0"></canvas>
+            <div class="qc-status-overlay hidden" data-qc-status="0">Loading...</div>
+          </div>
+        </div>
+
+        <!-- PANE 1 -->
+        <div class="qc-pane" data-qc-idx="1">
+          <div class="qc-pane-hdr">
+            <div class="qc-sym-wrap">
+              <input type="text" class="qc-sym-input" data-qc-sym="1" value="ETHUSD" placeholder="Search scrip..." spellcheck="false" autocomplete="off" aria-label="Chart 2 symbol" />
+              <div class="qc-sym-dd hidden" data-qc-dd="1"></div>
+            </div>
+            <select class="qc-tf-select" data-qc-tf="1" aria-label="Chart 2 timeframe">
+              <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
+              <option value="15m" selected>15m</option><option value="30m">30m</option><option value="1h">1h</option>
+              <option value="2h">2h</option><option value="4h">4h</option><option value="6h">6h</option>
+              <option value="12h">12h</option><option value="1d">1d</option><option value="1w">1w</option>
+            </select>
+            <span class="qc-px" data-qc-px="1">--</span>
+            <span class="qc-chg" data-qc-chg="1"></span>
+            <span class="qc-ohlc" data-qc-ohlc="1"></span>
+            <button class="micro-btn qc-fit-btn" data-qc-fit="1" type="button" title="Fit recent candles">FIT</button>
+          </div>
+          <div class="qc-canvas-wrap">
+            <canvas id="qchartCanvas1"></canvas>
+            <div class="qc-status-overlay hidden" data-qc-status="1">Loading...</div>
+          </div>
+        </div>
+
+        <!-- PANE 2 -->
+        <div class="qc-pane hidden" data-qc-idx="2">
+          <div class="qc-pane-hdr">
+            <div class="qc-sym-wrap">
+              <input type="text" class="qc-sym-input" data-qc-sym="2" value="SOLUSD" placeholder="Search scrip..." spellcheck="false" autocomplete="off" aria-label="Chart 3 symbol" />
+              <div class="qc-sym-dd hidden" data-qc-dd="2"></div>
+            </div>
+            <select class="qc-tf-select" data-qc-tf="2" aria-label="Chart 3 timeframe">
+              <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
+              <option value="15m">15m</option><option value="30m">30m</option><option value="1h" selected>1h</option>
+              <option value="2h">2h</option><option value="4h">4h</option><option value="6h">6h</option>
+              <option value="12h">12h</option><option value="1d">1d</option><option value="1w">1w</option>
+            </select>
+            <span class="qc-px" data-qc-px="2">--</span>
+            <span class="qc-chg" data-qc-chg="2"></span>
+            <span class="qc-ohlc" data-qc-ohlc="2"></span>
+            <button class="micro-btn qc-fit-btn" data-qc-fit="2" type="button" title="Fit recent candles">FIT</button>
+          </div>
+          <div class="qc-canvas-wrap">
+            <canvas id="qchartCanvas2"></canvas>
+            <div class="qc-status-overlay hidden" data-qc-status="2">Loading...</div>
+          </div>
+        </div>
+
+        <!-- PANE 3 -->
+        <div class="qc-pane hidden" data-qc-idx="3">
+          <div class="qc-pane-hdr">
+            <div class="qc-sym-wrap">
+              <input type="text" class="qc-sym-input" data-qc-sym="3" value="XRPUSD" placeholder="Search scrip..." spellcheck="false" autocomplete="off" aria-label="Chart 4 symbol" />
+              <div class="qc-sym-dd hidden" data-qc-dd="3"></div>
+            </div>
+            <select class="qc-tf-select" data-qc-tf="3" aria-label="Chart 4 timeframe">
+              <option value="1m">1m</option><option value="3m">3m</option><option value="5m">5m</option>
+              <option value="15m">15m</option><option value="30m">30m</option><option value="1h">1h</option>
+              <option value="2h">2h</option><option value="4h" selected>4h</option><option value="6h">6h</option>
+              <option value="12h">12h</option><option value="1d">1d</option><option value="1w">1w</option>
+            </select>
+            <span class="qc-px" data-qc-px="3">--</span>
+            <span class="qc-chg" data-qc-chg="3"></span>
+            <span class="qc-ohlc" data-qc-ohlc="3"></span>
+            <button class="micro-btn qc-fit-btn" data-qc-fit="3" type="button" title="Fit recent candles">FIT</button>
+          </div>
+          <div class="qc-canvas-wrap">
+            <canvas id="qchartCanvas3"></canvas>
+            <div class="qc-status-overlay hidden" data-qc-status="3">Loading...</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CHART INDICATORS MANAGER (MOVING AVERAGES & SUPERTREND) -->
+  <div class="bb-modal-backdrop bb-modal-top hidden" id="modalMaIndicators">
+    <div class="bb-modal bb-modal-ma">
+      <div class="modal-hdr">
+        <span>fx CHART INDICATORS</span>
+        <button class="modal-close" data-close="modalMaIndicators" type="button">✕</button>
+      </div>
+      <div class="modal-body ma-modal-body">
+        <div class="ind-tabs" id="indModalTabs">
+          <button type="button" class="ind-tab active" data-ind-tab="ma">MOVING AVERAGES <span class="ind-tab-cnt" id="indTabCntMa">0</span></button>
+          <button type="button" class="ind-tab" data-ind-tab="supertrend">SUPERTREND <span class="ind-tab-cnt" id="indTabCntSt">0</span></button>
+          <button type="button" class="ind-tab" data-ind-tab="vwap">VWAP <span class="ind-tab-cnt" id="indTabCntVwap">0</span></button>
+        </div>
+
+        <div id="indPaneMa">
+          <div class="ma-add-grid">
+            <div class="ma-field">
+              <label for="maNewType">TYPE</label>
+              <select id="maNewType" aria-label="Moving average type">
+                <option value="EMA" selected>EMA</option>
+                <option value="SMA">SMA</option>
+                <option value="WMA">WMA</option>
+                <option value="HMA">HMA</option>
+                <option value="RMA">RMA (SMMA)</option>
+                <option value="DEMA">DEMA</option>
+                <option value="TEMA">TEMA</option>
+                <option value="VWMA">VWMA</option>
+              </select>
+            </div>
+            <div class="ma-field">
+              <label for="maNewLength">LENGTH</label>
+              <input type="number" id="maNewLength" value="20" min="1" max="500" step="1" aria-label="Moving average length" />
+            </div>
+            <div class="ma-field">
+              <label for="maNewSource">SOURCE</label>
+              <select id="maNewSource" aria-label="Price source">
+                <option value="close" selected>Close</option>
+                <option value="open">Open</option>
+                <option value="high">High</option>
+                <option value="low">Low</option>
+                <option value="hl2">HL2</option>
+                <option value="hlc3">HLC3</option>
+                <option value="ohlc4">OHLC4</option>
+              </select>
+            </div>
+            <div class="ma-field">
+              <label for="maNewWidth">WIDTH</label>
+              <select id="maNewWidth" aria-label="Line thickness">
+                <option value="1">1px</option>
+                <option value="1.5" selected>1.5px</option>
+                <option value="2">2px</option>
+                <option value="3">3px</option>
+                <option value="4">4px</option>
+              </select>
+            </div>
+            <div class="ma-field ma-field-color">
+              <label for="maNewColor">COLOR</label>
+              <input type="color" id="maNewColor" class="qc-color-input" value="#38bdf8" aria-label="Line color" />
+            </div>
+            <button type="button" class="opt-ctrl-btn start ma-add-btn" id="btnAddMa">+ ADD</button>
+          </div>
+
+          <div class="ma-presets-row">
+            <span class="ma-presets-lbl">QUICK ADD:</span>
+            <button type="button" class="ma-preset-chip" data-ma-preset="EMA:9">+ EMA 9</button>
+            <button type="button" class="ma-preset-chip" data-ma-preset="EMA:20">+ EMA 20</button>
+            <button type="button" class="ma-preset-chip" data-ma-preset="EMA:50">+ EMA 50</button>
+            <button type="button" class="ma-preset-chip" data-ma-preset="SMA:20">+ SMA 20</button>
+            <button type="button" class="ma-preset-chip" data-ma-preset="SMA:50">+ SMA 50</button>
+            <button type="button" class="ma-preset-chip" data-ma-preset="SMA:200">+ SMA 200</button>
+            <button type="button" class="ma-preset-chip" data-ma-preset="HMA:21">+ HMA 21</button>
+            <button type="button" class="ma-preset-chip" data-ma-preset="VWMA:20">+ VWMA 20</button>
+          </div>
+
+          <div class="ma-list-wrap">
+            <div class="ma-list-hdr">ACTIVE MOVING AVERAGES</div>
+            <div class="ma-list" id="maActiveList">
+              <div class="ma-empty">No moving averages added yet. Choose a variation above or click a quick preset.</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="indPaneSupertrend" class="hidden">
+          <div class="st-add-grid">
+            <div class="ma-field">
+              <label for="stNewPeriod">ATR PERIOD</label>
+              <input type="number" id="stNewPeriod" value="10" min="1" max="200" step="1" aria-label="Supertrend ATR period" />
+            </div>
+            <div class="ma-field">
+              <label for="stNewMult">MULTIPLIER</label>
+              <input type="number" id="stNewMult" value="3" min="0.1" max="20" step="0.1" aria-label="Supertrend multiplier" />
+            </div>
+            <div class="ma-field">
+              <label for="stNewSource">SOURCE</label>
+              <select id="stNewSource" aria-label="Supertrend source">
+                <option value="hl2" selected>HL2</option>
+                <option value="close">Close</option>
+                <option value="hlc3">HLC3</option>
+                <option value="ohlc4">OHLC4</option>
+              </select>
+            </div>
+            <div class="ma-field">
+              <label for="stNewWidth">WIDTH</label>
+              <select id="stNewWidth" aria-label="Supertrend line width">
+                <option value="1">1px</option>
+                <option value="1.5">1.5px</option>
+                <option value="2" selected>2px</option>
+                <option value="3">3px</option>
+                <option value="4">4px</option>
+              </select>
+            </div>
+            <div class="ma-field ma-field-color">
+              <label for="stNewUpColor">UP</label>
+              <input type="color" id="stNewUpColor" class="qc-color-input" value="#10d984" aria-label="Supertrend uptrend color" />
+            </div>
+            <div class="ma-field ma-field-color">
+              <label for="stNewDownColor">DOWN</label>
+              <input type="color" id="stNewDownColor" class="qc-color-input" value="#f87171" aria-label="Supertrend downtrend color" />
+            </div>
+            <button type="button" class="opt-ctrl-btn start ma-add-btn" id="btnAddSupertrend">+ ADD</button>
+          </div>
+
+          <div class="ma-presets-row">
+            <span class="ma-presets-lbl">QUICK ADD:</span>
+            <button type="button" class="ma-preset-chip" data-st-preset="10:3">+ ST (10, 3)</button>
+            <button type="button" class="ma-preset-chip" data-st-preset="7:3">+ ST (7, 3)</button>
+            <button type="button" class="ma-preset-chip" data-st-preset="10:2">+ ST (10, 2)</button>
+            <button type="button" class="ma-preset-chip" data-st-preset="14:3">+ ST (14, 3)</button>
+            <button type="button" class="ma-preset-chip" data-st-preset="20:3">+ ST (20, 3)</button>
+          </div>
+
+          <div class="ma-list-wrap">
+            <div class="ma-list-hdr">ACTIVE SUPERTRENDS</div>
+            <div class="ma-list" id="stActiveList">
+              <div class="ma-empty">No Supertrend indicators added yet. Configure ATR period &amp; multiplier above or click a quick preset.</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="indPaneVwap" class="hidden">
+          <div class="vwap-add-grid">
+            <div class="ma-field">
+              <label for="vwapNewAnchor">ANCHOR</label>
+              <select id="vwapNewAnchor" aria-label="VWAP session anchor">
+                <option value="session_utc" selected>Daily (UTC)</option>
+                <option value="session_ist">BTC 5:30 PM IST</option>
+                <option value="week">Weekly</option>
+                <option value="visible">Chart Start</option>
+              </select>
+            </div>
+            <div class="ma-field">
+              <label for="vwapNewSource">SOURCE</label>
+              <select id="vwapNewSource" aria-label="VWAP price source">
+                <option value="hlc3" selected>HLC3</option>
+                <option value="hl2">HL2</option>
+                <option value="close">Close</option>
+                <option value="ohlc4">OHLC4</option>
+              </select>
+            </div>
+            <div class="ma-field">
+              <label for="vwapNewBandMult">BAND σ</label>
+              <input type="number" id="vwapNewBandMult" value="1" min="0.5" max="5" step="0.5" aria-label="VWAP standard deviation multiplier" />
+            </div>
+            <div class="ma-field">
+              <label for="vwapNewWidth">WIDTH</label>
+              <select id="vwapNewWidth" aria-label="VWAP line width">
+                <option value="1">1px</option>
+                <option value="1.5">1.5px</option>
+                <option value="2" selected>2px</option>
+                <option value="3">3px</option>
+                <option value="4">4px</option>
+              </select>
+            </div>
+            <div class="ma-field ma-field-color">
+              <label for="vwapNewColor">COLOR</label>
+              <input type="color" id="vwapNewColor" class="qc-color-input" value="#a855f7" aria-label="VWAP color" />
+            </div>
+            <button type="button" class="opt-ctrl-btn start ma-add-btn" id="btnAddVwap">+ ADD</button>
+          </div>
+
+          <div class="ma-presets-row">
+            <span class="ma-presets-lbl">QUICK ADD:</span>
+            <button type="button" class="ma-preset-chip" data-vwap-preset="session_utc:hlc3:1">+ Daily VWAP</button>
+            <button type="button" class="ma-preset-chip" data-vwap-preset="session_ist:hlc3:1">+ BTC 5:30 PM IST</button>
+            <button type="button" class="ma-preset-chip" data-vwap-preset="week:hlc3:2">+ Weekly VWAP</button>
+            <button type="button" class="ma-preset-chip" data-vwap-preset="session_utc:hlc3:2">+ Daily VWAP (2σ)</button>
+          </div>
+
+          <div class="ma-list-wrap">
+            <div class="ma-list-hdr">ACTIVE VWAPs</div>
+            <div class="ma-list" id="vwapActiveList">
+              <div class="ma-empty">No VWAP indicators added yet. Choose an anchor above or click a quick preset.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-ftr ma-modal-ftr">
+          <span class="ma-count-note" id="maCountNote">0 active indicators</span>
+          <div style="display:flex; gap:8px;">
+            <button type="button" class="mini-btn" id="btnClearAllMas" disabled>CLEAR MAs</button>
+            <button type="button" class="opt-ctrl-btn start" data-close="modalMaIndicators">DONE</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/chart.js?v=20261225l"></script>
+  <script src="/app.js?v=20261225l"></script>
+</body>
+</html>

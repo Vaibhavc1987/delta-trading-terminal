@@ -1,0 +1,9 @@
+.env
+.env.*
+options_strategy_state.json
+terminal_guards.json
+*.tmp
+*.log
+__pycache__/
+*.pyc
+.DS_Store
