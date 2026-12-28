@@ -10263,6 +10263,29 @@
       balEl.textContent = `${pStr} / ${lStr}`;
     }
 
+    const fs = data.funding_summary || {};
+    const fundLbl = document.getElementById("paTelFundLbl");
+    const fundEl = document.getElementById("paTelFund");
+    if (fundLbl) {
+      fundLbl.textContent = `${String(fs.mode || "paper").toUpperCase()} REQ / TOP-UP`;
+    }
+    if (fundEl) {
+      const minB = Number(fs.combined_min_balance_usd || 0);
+      if (minB <= 0) {
+        fundEl.textContent = "--";
+        fundEl.className = "pa-stat-val";
+      } else if (fs.combined_shortfall_usd == null) {
+        fundEl.textContent = `$${minB.toFixed(2)} / N/A`;
+        fundEl.className = "pa-stat-val amber";
+      } else if (Number(fs.combined_shortfall_usd) > 0) {
+        fundEl.textContent = `$${minB.toFixed(2)} / +$${Number(fs.combined_shortfall_usd).toFixed(2)}`;
+        fundEl.className = "pa-stat-val red";
+      } else {
+        fundEl.textContent = `$${minB.toFixed(2)} / ✓ OK`;
+        fundEl.className = "pa-stat-val green";
+      }
+    }
+
     const updEl = document.getElementById("paUpdatedMeta");
     if (updEl) updEl.textContent = `Synced ${tel.updated_label || "--"}`;
 
@@ -10384,6 +10407,33 @@
               <div class="pa-legs-txt">${_paEsc(legsTxt)}</div>
               <div class="pa-cost-txt">Comb: $${Number(pv.combined_entry_px || 0).toFixed(1)} · Margin/Lot: $${Number(pv.lot_cost_usd || 0).toFixed(2)} (req $${Number(pv.req_per_lot_usd || 0).toFixed(2)})</div>
             </div>
+
+            ${(() => {
+              const hasReq = pv.ok && Number(pv.min_balance_usd || 0) > 0;
+              const sf = pv.shortfall_usd;
+              const isShort = hasReq && sf != null && Number(sf) > 0;
+              const isFunded = hasReq && !!pv.funded;
+              const stripCls = isShort ? "is-short" : (isFunded ? "is-funded" : "");
+              const minTxt = hasReq ? `$${Number(pv.min_balance_usd).toFixed(2)}` : "--";
+              let sfTxt = "--";
+              let sfCls = "";
+              if (hasReq) {
+                if (sf == null) { sfTxt = "N/A"; }
+                else if (Number(sf) > 0) { sfTxt = `+$${Number(sf).toFixed(2)}`; sfCls = "short"; }
+                else { sfTxt = "✓ FUNDED"; sfCls = "ok"; }
+              }
+              return `
+                <div class="pa-fund-strip ${stripCls}">
+                  <div class="pa-fund-cell">
+                    <span class="pa-fund-lbl">MIN BAL (${c.leverage}x · ${c.alloc_pct}%)</span>
+                    <strong class="pa-fund-val">${minTxt}</strong>
+                  </div>
+                  <div class="pa-fund-cell" style="text-align:right;">
+                    <span class="pa-fund-lbl">TOP-UP NEEDED</span>
+                    <strong class="pa-fund-val ${sfCls}">${sfTxt}</strong>
+                  </div>
+                </div>`;
+            })()}
 
             ${posHtml}
 

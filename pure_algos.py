@@ -589,7 +589,7 @@ class PureAlgosManager:
         preset: Dict[str, Any],
         ps: Dict[str, Any],
         tel: Dict[str, Any],
-        avail_bal: float,
+        avail_bal: Optional[float],
     ) -> Dict[str, Any]:
         chain = tel.get("chain") or {}
         strikes = chain.get("strikes") or []
@@ -607,6 +607,9 @@ class PureAlgosManager:
         lot_cost = 0.0
         req_per_lot = 0.0
         est_lots = 0
+        min_balance_usd = 0.0
+        shortfall_usd: Optional[float] = 0.0
+        funded = False
         if ok:
             side = preset["side"]
             cv = float(legs[0]["contract_value"] or DELTA_CV)
@@ -621,8 +624,18 @@ class PureAlgosManager:
                 lot_cost = (len(legs) * spot * cv / lev) + (comb_entry_px * cv)
             est_rt_fee = sum(_leg_fee_gst(spot, l["entry_px"], cv) for l in legs) * 2.0
             req_per_lot = lot_cost * (1.0 + SIZE_BUFFER_PCT) + est_rt_fee
-            budget = max(0.0, float(avail_bal or 0.0)) * (float(ps["alloc_pct"]) / 100.0)
-            est_lots = int(math.floor(budget / req_per_lot)) if req_per_lot > 0.0 else 0
+            alloc_frac = max(1e-6, float(ps["alloc_pct"]) / 100.0)
+            min_balance_usd = round(req_per_lot / alloc_frac, 2) if req_per_lot > 0.0 else 0.0
+            if avail_bal is None:
+                est_lots = 0
+                shortfall_usd = None
+                funded = False
+            else:
+                cur_avail = max(0.0, float(avail_bal))
+                budget = cur_avail * alloc_frac
+                est_lots = int(math.floor(budget / req_per_lot)) if req_per_lot > 0.0 else 0
+                shortfall_usd = round(max(0.0, min_balance_usd - cur_avail), 2) if min_balance_usd > 0.0 else 0.0
+                funded = bool(min_balance_usd > 0.0 and est_lots >= 1 and shortfall_usd <= 0.0)
 
         gate_ok, gate_reason = self._evaluate_gate(preset, ps, tel)
         return {
@@ -632,6 +645,10 @@ class PureAlgosManager:
             "lot_cost_usd": round(lot_cost, 4),
             "req_per_lot_usd": round(req_per_lot, 4),
             "est_lots": est_lots,
+            "min_balance_usd": min_balance_usd,
+            "shortfall_usd": shortfall_usd,
+            "funded": funded,
+            "avail_for_mode": round(float(avail_bal), 2) if avail_bal is not None else None,
             "gate_ok": gate_ok,
             "gate_reason": gate_reason,
         }
@@ -995,7 +1012,7 @@ class PureAlgosManager:
                 ps = self._presets_state[pid]
                 if ps["running"] or ps.get("position"):
                     active_count += 1
-                bal_for_mode = float(live_bal) if (ps["mode"] == "live" and live_bal is not None) else paper_bal
+                bal_for_mode = live_bal if ps["mode"] == "live" else paper_bal
                 preview = self._build_candidate_preview(preset, ps, tel, bal_for_mode)
                 pos_view = None
                 if ps.get("position"):
@@ -1039,6 +1056,10 @@ class PureAlgosManager:
                             "lot_cost_usd": preview["lot_cost_usd"],
                             "req_per_lot_usd": preview["req_per_lot_usd"],
                             "est_lots": preview["est_lots"],
+                            "min_balance_usd": preview["min_balance_usd"],
+                            "shortfall_usd": preview["shortfall_usd"],
+                            "funded": preview["funded"],
+                            "avail_for_mode": preview["avail_for_mode"],
                             "gate_ok": preview["gate_ok"],
                             "gate_reason": preview["gate_reason"],
                             "legs": [
@@ -1057,11 +1078,44 @@ class PureAlgosManager:
                         "position": pos_view,
                     }
                 )
+
+            # Combined funding summary across LIVE presets (or all 3 PAPER presets if none set to LIVE)
+            live_items = [it for it in items if it["config"]["mode"] == "live"]
+            target_items = live_items if live_items else items
+            sum_mode = "live" if live_items else "paper"
+            ref_balance = live_bal if sum_mode == "live" else paper_bal
+            sorted_targets = sorted(target_items, key=lambda it: float(it["config"]["alloc_pct"]), reverse=True)
+            rem_frac = 1.0
+            sum_reqs = 0.0
+            w_list: List[float] = []
+            for it in sorted_targets:
+                req = float(it["preview"]["req_per_lot_usd"] or 0.0)
+                a = max(1e-6, float(it["config"]["alloc_pct"]) / 100.0)
+                if req > 0.0:
+                    sum_reqs += req
+                    w_list.append(req / max(1e-6, a * rem_frac))
+                rem_frac *= max(0.05, 1.0 - a)
+            combined_min_bal = round(max([0.0, sum_reqs] + w_list), 2)
+            if ref_balance is None:
+                combined_shortfall: Optional[float] = None
+                combined_funded = False
+            else:
+                combined_shortfall = round(max(0.0, combined_min_bal - max(0.0, float(ref_balance))), 2)
+                combined_funded = bool(combined_min_bal > 0.0 and combined_shortfall <= 0.0)
+
             return {
                 "success": True,
                 "active_count": active_count,
                 "paper_balance": round(paper_bal, 2),
                 "live_balance": round(live_bal, 2) if live_bal is not None else None,
+                "funding_summary": {
+                    "mode": sum_mode,
+                    "preset_count": len(target_items),
+                    "avail_balance_usd": round(float(ref_balance), 2) if ref_balance is not None else None,
+                    "combined_min_balance_usd": combined_min_bal,
+                    "combined_shortfall_usd": combined_shortfall,
+                    "funded": combined_funded,
+                },
                 "telemetry": {
                     "updated_ts": tel["updated_ts"],
                     "updated_label": tel["updated_label"],

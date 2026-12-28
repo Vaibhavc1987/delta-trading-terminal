@@ -200,7 +200,39 @@ def run_all() -> None:
         mgr_bull.start_preset("weekly_trend_long_put")
         assert len(o3) == 0, "Should block Trend Long Put when 1h regime is BULL"
 
-    print("PURE_ALGOS_TESTS_PASS (3 presets, clamping, gates, TP/anti-churn, force-exit, E-2h cutoff, isolation)")
+        # 8. Minimum balance & top-up shortfall math (dynamic on lev / alloc / live bal)
+        mgr_small = PureAlgosManager(
+            get_quote_fn=lambda s: quotes.get(s),
+            get_available_balance_fn=lambda m: 5.80 if m == "live" else 1000.0,
+            place_market_order_fn=place_order,
+            get_spot_price_fn=lambda u: 50000.0,
+            set_leverage_fn=set_lev,
+            get_weekly_chain_fn=get_chain,
+            get_btc_1h_candles_fn=lambda: candles,
+            state_file=os.path.join(tmp, "pa4.json"),
+        )
+        for pid in ("weekly_short_strangle_3pct", "weekly_trend_long_put", "weekly_long_strangle_5pct"):
+            assert mgr_small.update_preset_config(pid, mode="live")["success"]
+        sn_s = mgr_small.snapshot(force_refresh=True)
+        p1_5x = next(x for x in sn_s["presets"] if x["spec"]["id"] == "weekly_short_strangle_3pct")["preview"]
+        assert p1_5x["min_balance_usd"] > 5.80 and p1_5x["shortfall_usd"] == round(p1_5x["min_balance_usd"] - 5.80, 2)
+        assert not p1_5x["funded"]
+        # Increasing leverage 5x -> 10x drops required balance & shortfall
+        assert mgr_small.update_preset_config("weekly_short_strangle_3pct", leverage=10)["success"]
+        sn_s2 = mgr_small.snapshot(force_refresh=False)
+        p1_10x = next(x for x in sn_s2["presets"] if x["spec"]["id"] == "weekly_short_strangle_3pct")["preview"]
+        assert p1_10x["min_balance_usd"] < p1_5x["min_balance_usd"]
+        assert p1_10x["shortfall_usd"] < p1_5x["shortfall_usd"]
+        # Increasing alloc 3% -> 5% on Long Strangle drops required balance
+        p3_3 = next(x for x in sn_s2["presets"] if x["spec"]["id"] == "weekly_long_strangle_5pct")["preview"]
+        assert mgr_small.update_preset_config("weekly_long_strangle_5pct", alloc_pct=5.0)["success"]
+        sn_s3 = mgr_small.snapshot(force_refresh=False)
+        p3_5 = next(x for x in sn_s3["presets"] if x["spec"]["id"] == "weekly_long_strangle_5pct")["preview"]
+        assert p3_5["min_balance_usd"] < p3_3["min_balance_usd"]
+        fs = sn_s3["funding_summary"]
+        assert fs["mode"] == "live" and fs["preset_count"] == 3 and fs["combined_shortfall_usd"] > 0.0 and not fs["funded"]
+
+    print("PURE_ALGOS_TESTS_PASS (3 presets, clamping, gates, TP/anti-churn, force-exit, E-2h cutoff, funding/shortfall, isolation)")
 
 
 if __name__ == "__main__":
