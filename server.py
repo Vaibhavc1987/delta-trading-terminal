@@ -35,6 +35,7 @@ from delta_client import (
 from breakout_engine import BreakoutConfig, RangeBreakoutScanner
 from mcp_bridge import DEFAULT_REMOTE_MCP_URL, DeltaMCPBridge
 from options_strategy import OptionsSpreadStrategyManager
+from options_analytics import build_options_dashboard
 from pure_algos import PureAlgosManager
 from sfc_engine import Sfc3BaseScanner, SfcConfig
 from supertrend_engine import SupertrendConfig, SupertrendScanner
@@ -1884,6 +1885,22 @@ class TerminalHandler(BaseHTTPRequestHandler):
         if path == "/api/pure-algos/status":
             force_flag = (qs.get("refresh") or ["0"])[0].strip().lower() in ("1", "true", "yes")
             self._send_json(STATE.pure_algos.snapshot(force_refresh=force_flag))
+            return
+
+        if path == "/api/options/dashboard":
+            underlying = (qs.get("underlying") or ["BTC"])[0].upper()
+            expiry_bucket = (qs.get("expiry_bucket") or [""])[0].strip().lower() or None
+            settlement_time = (qs.get("settlement_time") or [""])[0].strip() or None
+            force_flag = (qs.get("force") or ["0"])[0].strip().lower() in ("1", "true", "yes")
+            self._send_json(
+                build_options_dashboard(
+                    STATE.delta,
+                    underlying=underlying,
+                    expiry_bucket=expiry_bucket,
+                    settlement_time=settlement_time,
+                    force_refresh=force_flag,
+                )
+            )
             return
 
         # Serve static frontend files

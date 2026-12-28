@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261228e" />
+  <link rel="stylesheet" href="/styles.css?v=20261228f" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -20,9 +20,10 @@
 
     <!-- PRIMARY WORKSPACE VIEW SWITCHER (FUTURES STRATEGY | FnO STRATEGY | CHART POPUP) -->
     <div class="bb-view-switch" id="viewSwitch" title="Switch Full-Screen Workspace View">
-      <button class="view-btn active" data-view="futures" id="btnViewFutures" type="button">FUTURES STRATEGY</button>
-      <button class="view-btn" data-view="options" id="btnViewOptions" type="button"><kbd>F4</kbd> FnO STRATEGY <span class="led led-off" id="optLed"></span></button>
+      <button class="view-btn active" data-view="futures" id="btnViewFutures" type="button">FUTURES</button>
+      <button class="view-btn" data-view="options" id="btnViewOptions" type="button"><kbd>F4</kbd> FnO <span class="led led-off" id="optLed"></span></button>
       <button class="view-btn" data-view="pure_algos" id="btnViewPureAlgos" type="button"><kbd>F8</kbd> PURE ALGOS <span class="led led-off" id="pureAlgosLed"></span></button>
+      <button class="view-btn" data-view="chain" id="btnViewChain" type="button" title="Options Data &amp; Option Chain Dashboard (F9)"><kbd>F9</kbd> CHAIN</button>
       <button class="view-btn view-chart-btn" id="btnOpenQuickChart" type="button" title="Open Real-Time Chart Popup (F7)">
         <svg class="qc-hdr-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3.5 2v12" /><rect x="2" y="5.5" width="3" height="4.5" fill="currentColor" stroke="none" rx="0.5"/>
@@ -1456,6 +1457,91 @@
     </div>
   </section>
 
+  <!-- ====================================================================== -->
+  <!-- VIEW 4: F9 INSTITUTIONAL OPTIONS DATA & OPTION CHAIN DASHBOARD         -->
+  <!-- ====================================================================== -->
+  <section class="oc-fullscreen-view hidden" id="chainView">
+    <!-- ROW 1: CONTROL & FILTER RIBBON -->
+    <div class="oc-control-bar" id="ocControlBar">
+      <div class="oc-ctrl-left">
+        <div class="oc-pill-group" id="ocUnderlyingGroup" role="group" aria-label="Underlying">
+          <button type="button" class="oc-pill active" data-oc-u="BTC">BTC</button>
+          <button type="button" class="oc-pill" data-oc-u="ETH">ETH</button>
+          <button type="button" class="oc-pill" data-oc-u="XAUT">XAUT</button>
+        </div>
+        <div class="oc-pill-group" id="ocBucketGroup" role="group" aria-label="Expiry bucket">
+          <button type="button" class="oc-pill active" data-oc-b="0dte">0 DTE</button>
+          <button type="button" class="oc-pill" data-oc-b="1dte">1 DTE</button>
+          <button type="button" class="oc-pill" data-oc-b="2dte">2 DTE</button>
+          <button type="button" class="oc-pill" data-oc-b="weekly">WEEKLY</button>
+          <button type="button" class="oc-pill" data-oc-b="monthly">MONTHLY</button>
+        </div>
+        <select class="oc-select" id="ocExpirySelect" title="Select Exact Expiry"></select>
+      </div>
+      <div class="oc-ctrl-right">
+        <select class="oc-select" id="ocStrikeWindow" title="Strikes around ATM">
+          <option value="6">ATM ±6</option>
+          <option value="10" selected>ATM ±10</option>
+          <option value="20">ATM ±20</option>
+          <option value="all">ALL STRIKES</option>
+        </select>
+        <div class="oc-pill-group" id="ocColModeGroup" role="group" aria-label="Column mode">
+          <button type="button" class="oc-pill active" data-oc-cm="full">FULL</button>
+          <button type="button" class="oc-pill" data-oc-cm="exec">EXEC</button>
+          <button type="button" class="oc-pill" data-oc-cm="greeks">GREEKS</button>
+        </div>
+        <button type="button" class="oc-btn active" id="btnOcToggleCharts" title="Show/Hide OI, Smile &amp; Term Structure charts">CHARTS</button>
+        <button type="button" class="oc-btn active" id="btnOcAutoRefresh" title="Toggle 10s Auto-Refresh">AUTO 10s</button>
+        <button type="button" class="oc-btn sync" id="btnOcRefresh" title="Force refresh live Delta option chain">↻ SYNC</button>
+        <span class="oc-upd-lbl" id="ocUpdatedLbl">--</span>
+      </div>
+    </div>
+
+    <!-- ROW 2: 8-CARD INSTITUTIONAL SME KPI STRIP -->
+    <div class="oc-kpi-grid" id="ocKpiGrid">
+      <div class="oc-kpi"><span class="oc-kpi-k">SPOT / BASIS</span><strong class="oc-kpi-v" id="ocKpiSpot">--</strong><span class="oc-kpi-s" id="ocKpiBasis">--</span></div>
+      <div class="oc-kpi"><span class="oc-kpi-k">ATM STRADDLE · 1σ MOVE</span><strong class="oc-kpi-v amber" id="ocKpiStraddle">--</strong><span class="oc-kpi-s" id="ocKpiExpRange">--</span></div>
+      <div class="oc-kpi"><span class="oc-kpi-k">ATM IV · TERM STRUCT</span><strong class="oc-kpi-v cyan" id="ocKpiAtmIv">--</strong><span class="oc-kpi-s" id="ocKpiTermState">--</span></div>
+      <div class="oc-kpi"><span class="oc-kpi-k">PCR (OI / VOL)</span><strong class="oc-kpi-v" id="ocKpiPcr">--</strong><span class="oc-kpi-s" id="ocKpiOiTotals">--</span></div>
+      <div class="oc-kpi"><span class="oc-kpi-k">MAX PAIN</span><strong class="oc-kpi-v amber" id="ocKpiMaxPain">--</strong><span class="oc-kpi-s" id="ocKpiMaxPainDist">--</span></div>
+      <div class="oc-kpi"><span class="oc-kpi-k">OI WALLS (CE / PE)</span><strong class="oc-kpi-v" id="ocKpiWalls">--</strong><span class="oc-kpi-s" id="ocKpiWallDist">--</span></div>
+      <div class="oc-kpi"><span class="oc-kpi-k">25Δ SKEW / FLY</span><strong class="oc-kpi-v" id="ocKpiSkew">--</strong><span class="oc-kpi-s" id="ocKpiFly">--</span></div>
+      <div class="oc-kpi"><span class="oc-kpi-k">NET GEX (1% MOVE)</span><strong class="oc-kpi-v" id="ocKpiGex">--</strong><span class="oc-kpi-s" id="ocKpiGexRegime">--</span></div>
+    </div>
+
+    <!-- ROW 3: COLLAPSIBLE 3-CHART ANALYTICS DECK -->
+    <div class="oc-charts-deck" id="ocChartsDeck">
+      <div class="oc-chart-card">
+        <div class="oc-chart-hdr"><span>OI PROFILE BY STRIKE</span><span class="oc-chart-leg"><i class="dot-c"></i>CE <i class="dot-p"></i>PE <i class="dot-mp"></i>MP</span></div>
+        <canvas id="ocChartOi" class="oc-canvas"></canvas>
+      </div>
+      <div class="oc-chart-card">
+        <div class="oc-chart-hdr"><span>IV SMILE &amp; SKEW</span><span class="oc-chart-leg"><i class="dot-civ"></i>CE IV <i class="dot-piv"></i>PE IV</span></div>
+        <canvas id="ocChartSmile" class="oc-canvas"></canvas>
+      </div>
+      <div class="oc-chart-card">
+        <div class="oc-chart-hdr"><span>IV TERM STRUCTURE</span><span class="oc-chart-leg">ATM IV% across expiries</span></div>
+        <canvas id="ocChartTerm" class="oc-canvas"></canvas>
+      </div>
+    </div>
+
+    <!-- ROW 4: T-SHAPED OPTION CHAIN TABLE -->
+    <div class="oc-chain-wrap" id="ocChainWrap">
+      <table class="oc-table" id="ocChainTable">
+        <thead id="ocChainHead"></thead>
+        <tbody id="ocChainBody">
+          <tr><td style="padding:24px; text-align:center; color:var(--txt-dim);">Click F9 CHAIN to load live Delta Exchange India option chain...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- ROW 5: CONTRACT INSPECTOR BAR -->
+    <div class="oc-inspector" id="ocInspector">
+      <div class="oc-insp-empty" id="ocInspContent">Click any Call, Put, or Strike row to inspect Intrinsic/Extrinsic value, Book Depth, Breakeven, P(ITM), Margin, RT Fee, and stage in F4 FnO.</div>
+      <button type="button" class="oc-stage-btn hidden" id="btnOcStageF4">→ LOAD IN F4 FnO</button>
+    </div>
+  </section>
+
   <!-- MODAL: F1 SCANNER PARAMETERS -->
   <div class="bb-modal-backdrop hidden" id="modalParams">
     <div class="bb-modal">
@@ -2609,6 +2695,6 @@
   </div>
 
   <script src="/chart.js?v=20261226c"></script>
-  <script src="/app.js?v=20261228e"></script>
+  <script src="/app.js?v=20261228f"></script>
 </body>
 </html>

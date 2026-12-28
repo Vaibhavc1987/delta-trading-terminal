@@ -279,7 +279,7 @@
     lastKnownAlgoExecCount: null,
     activeView: (() => {
       const v = localStorage.getItem("delta_active_view");
-      return (v === "options" || v === "pure_algos") ? v : "futures";
+      return (v === "options" || v === "pure_algos" || v === "chain") ? v : "futures";
     })(),
     opt: {
       underlying: "BTC",
@@ -3713,6 +3713,9 @@
     document.getElementById("btnViewPureAlgos")?.addEventListener("click", () => {
       setActiveView("pure_algos", true);
     });
+    document.getElementById("btnViewChain")?.addEventListener("click", () => {
+      setActiveView("chain", true);
+    });
     bindOptionsStrategyUI();
     bindQuickChartUI();
 
@@ -4182,6 +4185,9 @@
       } else if (e.key === "F8") {
         e.preventDefault();
         setActiveView(state.activeView === "pure_algos" ? "futures" : "pure_algos", true);
+      } else if (e.key === "F9") {
+        e.preventDefault();
+        setActiveView(state.activeView === "chain" ? "futures" : "chain", true);
       } else if (e.key === "F5") {
         e.preventDefault();
         document.getElementById("btnOpenMcp").click();
@@ -5470,10 +5476,10 @@
   }
 
   // =========================================================================
-  // FULL-SCREEN WORKSPACE VIEW SWITCHER (FUTURES | F4 FnO | F8 PURE ALGOS)
+  // FULL-SCREEN WORKSPACE VIEW SWITCHER (FUTURES | F4 FnO | F8 PURE ALGOS | F9 CHAIN)
   // =========================================================================
   function setActiveView(view, persist = true) {
-    const next = view === "options" ? "options" : (view === "pure_algos" ? "pure_algos" : "futures");
+    const next = (view === "options" || view === "pure_algos" || view === "chain") ? view : "futures";
     state.activeView = next;
     if (persist) {
       localStorage.setItem("delta_active_view", next);
@@ -5482,23 +5488,33 @@
     const futEl = document.getElementById("futuresView");
     const optEl = document.getElementById("optionsView");
     const paEl = document.getElementById("pureAlgosView");
+    const ocEl = document.getElementById("chainView");
     if (futEl) futEl.classList.toggle("hidden", next !== "futures");
     if (optEl) optEl.classList.toggle("hidden", next !== "options");
     if (paEl) paEl.classList.toggle("hidden", next !== "pure_algos");
+    if (ocEl) ocEl.classList.toggle("hidden", next !== "chain");
     document.body.classList.toggle("options-view-active", next === "options");
     document.body.classList.toggle("pure-algos-view-active", next === "pure_algos");
+    document.body.classList.toggle("chain-view-active", next === "chain");
 
     document.getElementById("btnViewFutures")?.classList.toggle("active", next === "futures");
     document.getElementById("btnViewOptions")?.classList.toggle("active", next === "options");
     document.getElementById("btnViewPureAlgos")?.classList.toggle("active", next === "pure_algos");
+    document.getElementById("btnViewChain")?.classList.toggle("active", next === "chain");
 
     if (next === "options") {
       stopPureAlgosPoller();
+      stopChainPoller();
       activateOptionsView();
     } else if (next === "pure_algos") {
+      stopChainPoller();
       activatePureAlgosView();
+    } else if (next === "chain") {
+      stopPureAlgosPoller();
+      activateChainView();
     } else {
       stopPureAlgosPoller();
+      stopChainPoller();
       // Ensure all visible HTML5 charts re-measure cleanly after unhiding Futures view
       requestAnimationFrame(() => {
         for (let i = 0; i < state.layoutCount; i++) {
@@ -10490,6 +10506,530 @@
           </tr>
         `).join("");
       }
+    }
+  }
+
+  // =========================================================================
+  // F9 // INSTITUTIONAL OPTIONS DATA & OPTION CHAIN DASHBOARD
+  // =========================================================================
+  const _ocState = {
+    underlying: "BTC",
+    expiryBucket: "0dte",
+    settlementTime: "",
+    strikeWindow: "10",
+    colMode: "full",
+    showCharts: true,
+    autoRefresh: true,
+    poller: null,
+    bound: false,
+    data: null,
+    selected: null, // { side: "call"|"put", strike: number }
+  };
+
+  function activateChainView() {
+    if (!_ocState.bound) {
+      _ocState.bound = true;
+      document.getElementById("ocUnderlyingGroup")?.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-oc-u]");
+        if (!b) return;
+        _ocState.underlying = b.dataset.ocU;
+        _ocState.settlementTime = "";
+        _ocState.selected = null;
+        document.querySelectorAll("[data-oc-u]").forEach((x) => x.classList.toggle("active", x === b));
+        loadChainDashboard(true);
+      });
+      document.getElementById("ocBucketGroup")?.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-oc-b]");
+        if (!b) return;
+        _ocState.expiryBucket = b.dataset.ocB;
+        _ocState.settlementTime = "";
+        _ocState.selected = null;
+        document.querySelectorAll("[data-oc-b]").forEach((x) => x.classList.toggle("active", x === b));
+        loadChainDashboard(false);
+      });
+      document.getElementById("ocExpirySelect")?.addEventListener("change", (e) => {
+        _ocState.settlementTime = e.target.value;
+        _ocState.selected = null;
+        loadChainDashboard(false);
+      });
+      document.getElementById("ocStrikeWindow")?.addEventListener("change", (e) => {
+        _ocState.strikeWindow = e.target.value;
+        if (_ocState.data) renderChainTable(_ocState.data);
+      });
+      document.getElementById("ocColModeGroup")?.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-oc-cm]");
+        if (!b) return;
+        _ocState.colMode = b.dataset.ocCm;
+        document.querySelectorAll("[data-oc-cm]").forEach((x) => x.classList.toggle("active", x === b));
+        if (_ocState.data) renderChainTable(_ocState.data);
+      });
+      document.getElementById("btnOcToggleCharts")?.addEventListener("click", (e) => {
+        _ocState.showCharts = !_ocState.showCharts;
+        e.currentTarget.classList.toggle("active", _ocState.showCharts);
+        document.getElementById("ocChartsDeck")?.classList.toggle("hidden", !_ocState.showCharts);
+        if (_ocState.showCharts && _ocState.data) {
+          requestAnimationFrame(() => drawOcAllCharts(_ocState.data));
+        }
+      });
+      document.getElementById("btnOcAutoRefresh")?.addEventListener("click", (e) => {
+        _ocState.autoRefresh = !_ocState.autoRefresh;
+        e.currentTarget.classList.toggle("active", _ocState.autoRefresh);
+        e.currentTarget.textContent = _ocState.autoRefresh ? "AUTO 10s" : "AUTO OFF";
+      });
+      document.getElementById("btnOcRefresh")?.addEventListener("click", () => {
+        loadChainDashboard(true);
+      });
+      document.getElementById("ocChainBody")?.addEventListener("click", (e) => {
+        const td = e.target.closest("td[data-oc-strike]");
+        if (!td) return;
+        const k = Number(td.dataset.ocStrike);
+        const side = td.dataset.ocSide || "call";
+        _ocState.selected = { side, strike: k };
+        if (_ocState.data) {
+          renderChainTable(_ocState.data);
+          renderOcInspector(_ocState.data);
+        }
+      });
+      document.getElementById("btnOcStageF4")?.addEventListener("click", () => {
+        stageSelectedInF4();
+      });
+      window.addEventListener("resize", () => {
+        if (state.activeView === "chain" && _ocState.showCharts && _ocState.data) {
+          drawOcAllCharts(_ocState.data);
+        }
+      });
+    }
+    loadChainDashboard(false);
+    startChainPoller();
+  }
+
+  function startChainPoller() {
+    stopChainPoller();
+    _ocState.poller = setInterval(() => {
+      if (state.activeView === "chain" && _ocState.autoRefresh) {
+        loadChainDashboard(false);
+      }
+    }, 10000);
+  }
+
+  function stopChainPoller() {
+    if (_ocState.poller) {
+      clearInterval(_ocState.poller);
+      _ocState.poller = null;
+    }
+  }
+
+  async function loadChainDashboard(force = false) {
+    const qs = new URLSearchParams({
+      underlying: _ocState.underlying,
+      force: force ? "1" : "0",
+    });
+    if (_ocState.settlementTime) {
+      qs.set("settlement_time", _ocState.settlementTime);
+    } else if (_ocState.expiryBucket) {
+      qs.set("expiry_bucket", _ocState.expiryBucket);
+    }
+    try {
+      const data = await apiGet(`/api/options/dashboard?${qs.toString()}`);
+      if (!data || !data.success) return;
+      _ocState.data = data;
+      renderChainDashboard(data);
+    } catch (_err) {
+      /* ignore transient */
+    }
+  }
+
+  function _ocFmtCompact(v) {
+    const n = Number(v || 0);
+    const a = Math.abs(n);
+    const sgn = n < 0 ? "-" : "";
+    if (a >= 1e6) return `${sgn}$${(a / 1e6).toFixed(2)}M`;
+    if (a >= 1e3) return `${sgn}$${(a / 1e3).toFixed(1)}K`;
+    return `${sgn}$${a.toFixed(0)}`;
+  }
+
+  function renderChainDashboard(data) {
+    const s = data.summary || {};
+    const expSel = document.getElementById("ocExpirySelect");
+    const selSt = (data.selected_expiry || {}).settlement_time || "";
+    if (expSel) {
+      expSel.innerHTML = (data.expiries || []).map((e) =>
+        `<option value="${_paEsc(e.settlement_time)}"${e.settlement_time === selSt ? " selected" : ""}>${_paEsc(e.label)}</option>`
+      ).join("");
+    }
+    const selB = (data.selected_expiry || {}).bucket || "";
+    const bc = data.bucket_counts || {};
+    document.querySelectorAll("[data-oc-b]").forEach((btn) => {
+      const b = btn.dataset.ocB;
+      btn.classList.toggle("active", b === selB);
+      const cnt = bc[b];
+      btn.innerHTML = `${b.toUpperCase()}${cnt ? `<span class="oc-b-cnt">(${cnt})</span>` : ""}`;
+    });
+
+    const upd = document.getElementById("ocUpdatedLbl");
+    if (upd) upd.textContent = data.updated_label || "--";
+
+    document.getElementById("ocKpiSpot").textContent = s.spot_price > 0 ? `$${Number(s.spot_price).toLocaleString("en-US", { maximumFractionDigits: 1 })}` : "--";
+    const basisSign = s.basis_usd >= 0 ? "+" : "";
+    const fundTxt = s.funding_rate_pct != null ? ` · Fund ${s.funding_rate_pct >= 0 ? "+" : ""}${Number(s.funding_rate_pct).toFixed(4)}%` : "";
+    document.getElementById("ocKpiBasis").textContent = `Basis ${basisSign}$${Number(s.basis_usd || 0).toFixed(1)} (${basisSign}${Number(s.basis_pct || 0).toFixed(2)}%)${fundTxt}`;
+
+    document.getElementById("ocKpiStraddle").textContent = s.straddle_mark > 0 ? `$${Number(s.straddle_mark).toFixed(1)} (±${Number(s.implied_move_pct).toFixed(2)}%)` : "--";
+    document.getElementById("ocKpiExpRange").textContent = s.expected_high > 0 ? `$${Number(s.expected_low).toLocaleString()} – $${Number(s.expected_high).toLocaleString()}` : "--";
+
+    document.getElementById("ocKpiAtmIv").textContent = s.atm_iv_pct != null ? `${Number(s.atm_iv_pct).toFixed(2)}%` : "--";
+    const tsEl = document.getElementById("ocKpiTermState");
+    tsEl.textContent = s.term_structure_state || "FLAT";
+    tsEl.style.color = String(s.term_structure_state).includes("BACKWARD") ? "#f87171" : (String(s.term_structure_state).includes("CONTANGO") ? "#4ade80" : "#94a3b8");
+
+    const pcrEl = document.getElementById("ocKpiPcr");
+    pcrEl.textContent = `${s.pcr_oi != null ? Number(s.pcr_oi).toFixed(2) : "--"} / ${s.pcr_vol != null ? Number(s.pcr_vol).toFixed(2) : "--"}`;
+    pcrEl.className = "oc-kpi-v " + (s.pcr_oi >= 1.1 ? "green" : (s.pcr_oi != null && s.pcr_oi <= 0.7 ? "red" : ""));
+    document.getElementById("ocKpiOiTotals").textContent = `CE ${_ocFmtCompact(s.total_call_oi_usd)} · PE ${_ocFmtCompact(s.total_put_oi_usd)}`;
+
+    document.getElementById("ocKpiMaxPain").textContent = s.max_pain_strike ? `$${Number(s.max_pain_strike).toLocaleString()}` : "--";
+    document.getElementById("ocKpiMaxPainDist").textContent = s.max_pain_dist_pct != null ? `${s.max_pain_dist_pct >= 0 ? "+" : ""}${Number(s.max_pain_dist_pct).toFixed(2)}% from spot` : "--";
+
+    const cw = s.call_wall;
+    const pw = s.put_wall;
+    document.getElementById("ocKpiWalls").textContent = `${cw ? "$" + Number(cw.strike).toLocaleString() : "--"} / ${pw ? "$" + Number(pw.strike).toLocaleString() : "--"}`;
+    document.getElementById("ocKpiWallDist").textContent = `CE ${cw ? _ocFmtCompact(cw.oi_usd) : "--"} · PE ${pw ? _ocFmtCompact(pw.oi_usd) : "--"}`;
+
+    const skEl = document.getElementById("ocKpiSkew");
+    skEl.textContent = s.skew_25d_rr != null ? `RR ${s.skew_25d_rr >= 0 ? "+" : ""}${Number(s.skew_25d_rr).toFixed(2)}%` : "--";
+    skEl.className = "oc-kpi-v " + (s.skew_25d_rr > 1.5 ? "red" : (s.skew_25d_rr < -1.5 ? "green" : ""));
+    document.getElementById("ocKpiFly").textContent = s.butterfly_25d != null ? `Fly ${s.butterfly_25d >= 0 ? "+" : ""}${Number(s.butterfly_25d).toFixed(2)}%` : "25Δ smile wings";
+
+    const gxEl = document.getElementById("ocKpiGex");
+    gxEl.textContent = `${s.net_gex_usd >= 0 ? "+" : ""}${_ocFmtCompact(s.net_gex_usd)}`;
+    gxEl.className = "oc-kpi-v " + (s.net_gex_usd >= 0 ? "green" : "red");
+    document.getElementById("ocKpiGexRegime").textContent = s.gamma_regime || "--";
+
+    renderChainTable(data);
+    renderOcInspector(data);
+    if (_ocState.showCharts) {
+      requestAnimationFrame(() => drawOcAllCharts(data));
+    }
+  }
+
+  function renderChainTable(data) {
+    const mode = _ocState.colMode;
+    const colsByMode = {
+      full: [
+        { k: "oi", lbl: "OI" }, { k: "oi_chg_6h", lbl: "ΔOI 6h" }, { k: "vol", lbl: "VOL" },
+        { k: "iv", lbl: "IV%" }, { k: "delta", lbl: "Δ" }, { k: "gamma", lbl: "Γ" },
+        { k: "theta", lbl: "Θ" }, { k: "vega", lbl: "ν" }, { k: "bid", lbl: "BID" },
+        { k: "ask", lbl: "ASK" }, { k: "spd", lbl: "SPD%" }, { k: "mark", lbl: "MARK" },
+      ],
+      exec: [
+        { k: "oi", lbl: "OI" }, { k: "vol", lbl: "VOL" }, { k: "iv", lbl: "IV%" },
+        { k: "delta", lbl: "Δ" }, { k: "bid", lbl: "BID" }, { k: "ask", lbl: "ASK" },
+        { k: "spd", lbl: "SPD%" }, { k: "mark", lbl: "MARK" },
+      ],
+      greeks: [
+        { k: "iv", lbl: "IV%" }, { k: "delta", lbl: "Δ" }, { k: "gamma", lbl: "Γ" },
+        { k: "theta", lbl: "Θ" }, { k: "vega", lbl: "ν" }, { k: "rho", lbl: "ρ" },
+        { k: "pitm", lbl: "P(ITM)" }, { k: "mark", lbl: "MARK" },
+      ],
+    };
+    const cCols = colsByMode[mode] || colsByMode.full;
+    const pCols = [...cCols].reverse();
+
+    const head = document.getElementById("ocChainHead");
+    if (head) {
+      head.innerHTML = `
+        <tr>
+          <th class="oc-hdr-call" colspan="${cCols.length}">CALLS (CE)</th>
+          <th class="oc-hdr-strike" rowspan="2">STRIKE</th>
+          <th class="oc-hdr-put" colspan="${pCols.length}">PUTS (PE)</th>
+        </tr>
+        <tr>
+          ${cCols.map((c) => `<th>${c.lbl}</th>`).join("")}
+          ${pCols.map((c) => `<th>${c.lbl}</th>`).join("")}
+        </tr>`;
+    }
+
+    const allRows = data.strikes || [];
+    const spot = Number((data.summary || {}).spot_price || 0);
+    let rows = allRows;
+    if (_ocState.strikeWindow !== "all" && allRows.length) {
+      const span = Number(_ocState.strikeWindow) || 10;
+      const atmIdx = Math.max(0, allRows.findIndex((r) => r.is_atm));
+      rows = allRows.slice(Math.max(0, atmIdx - span), Math.min(allRows.length, atmIdx + span + 1));
+    }
+
+    const fmtCell = (leg, key, side, strike) => {
+      const isSel = _ocState.selected && _ocState.selected.side === side && Math.abs(_ocState.selected.strike - strike) < 1e-6;
+      const itmCls = leg && leg.itm ? (side === "call" ? " oc-itm-call" : " oc-itm-put") : "";
+      const selCls = isSel ? " oc-cell-selected" : "";
+      const attr = `data-oc-strike="${strike}" data-oc-side="${side}"`;
+      if (!leg) return `<td class="oc-dim${selCls}" ${attr}>--</td>`;
+      if (key === "oi") {
+        const w = Math.max(0, Math.min(100, Number(leg.oi_pct_of_max || 0)));
+        return `<td class="oc-oi-cell${itmCls}${selCls}" ${attr}><span class="oc-oi-bar ${side}" style="width:${w}%"></span><span class="oc-oi-txt">${Number(leg.oi).toFixed(2)}</span></td>`;
+      }
+      if (key === "oi_chg_6h") {
+        const v = Number(leg.oi_chg_6h || 0);
+        const cls = v > 0 ? " oc-pos" : (v < 0 ? " oc-neg" : " oc-dim");
+        return `<td class="${cls}${itmCls}${selCls}" ${attr}>${v === 0 ? "0" : (v > 0 ? "+" : "") + _ocFmtCompact(v).replace("$", "")}</td>`;
+      }
+      if (key === "vol") return `<td class="${itmCls}${selCls}" ${attr}>${leg.volume > 0 ? Number(leg.volume).toFixed(2) : "-"}</td>`;
+      if (key === "iv") return `<td class="oc-iv${itmCls}${selCls}" ${attr}>${leg.mark_iv_pct != null ? Number(leg.mark_iv_pct).toFixed(1) + "%" : "-"}</td>`;
+      if (key === "delta") return `<td class="${itmCls}${selCls}" ${attr}>${leg.delta != null ? Number(leg.delta).toFixed(2) : "-"}</td>`;
+      if (key === "gamma") return `<td class="oc-dim${itmCls}${selCls}" ${attr}>${leg.gamma != null ? Number(leg.gamma).toFixed(5) : "-"}</td>`;
+      if (key === "theta") return `<td class="oc-neg${itmCls}${selCls}" ${attr}>${leg.theta != null ? Number(leg.theta).toFixed(1) : "-"}</td>`;
+      if (key === "vega") return `<td class="${itmCls}${selCls}" ${attr}>${leg.vega != null ? Number(leg.vega).toFixed(1) : "-"}</td>`;
+      if (key === "rho") return `<td class="oc-dim${itmCls}${selCls}" ${attr}>${leg.rho != null ? Number(leg.rho).toFixed(1) : "-"}</td>`;
+      if (key === "pitm") return `<td class="${itmCls}${selCls}" ${attr}>${leg.prob_itm_pct != null ? Number(leg.prob_itm_pct).toFixed(0) + "%" : "-"}</td>`;
+      if (key === "bid") return `<td class="oc-bid${itmCls}${selCls}" ${attr}>${leg.bid > 0 ? Number(leg.bid).toFixed(1) : "-"}</td>`;
+      if (key === "ask") return `<td class="oc-ask${itmCls}${selCls}" ${attr}>${leg.ask > 0 ? Number(leg.ask).toFixed(1) : "-"}</td>`;
+      if (key === "spd") {
+        const sp = leg.spread_pct;
+        const cls = sp != null && sp > 5 ? " oc-neg" : " oc-dim";
+        return `<td class="${cls}${itmCls}${selCls}" ${attr}>${sp != null ? Number(sp).toFixed(1) + "%" : "-"}</td>`;
+      }
+      return `<td class="${itmCls}${selCls}" ${attr}><strong>${leg.mark > 0 ? Number(leg.mark).toFixed(1) : "-"}</strong></td>`;
+    };
+
+    const body = document.getElementById("ocChainBody");
+    if (!body) return;
+    if (!rows.length) {
+      body.innerHTML = `<tr><td colspan="${cCols.length + pCols.length + 1}" style="padding:20px; text-align:center; color:var(--txt-dim);">No option strikes returned for this expiry.</td></tr>`;
+      return;
+    }
+
+    const totalCols = cCols.length + pCols.length + 1;
+    let spotInserted = false;
+    const htmlParts = [];
+    for (const r of rows) {
+      if (!spotInserted && spot > 0 && r.strike > spot) {
+        spotInserted = true;
+        htmlParts.push(`<tr class="oc-spot-divider"><td colspan="${totalCols}">── LIVE SPOT: $${spot.toLocaleString("en-US", { maximumFractionDigits: 1 })} ──</td></tr>`);
+      }
+      const tagsHtml = (r.tags || []).map((t) => `<span class="oc-strike-tag ${t.toLowerCase()}">${t}</span>`).join("");
+      htmlParts.push(`
+        <tr class="${r.is_atm ? "oc-atm-row" : ""}">
+          ${cCols.map((c) => fmtCell(r.call, c.k, "call", r.strike)).join("")}
+          <td class="oc-strike-cell" data-oc-strike="${r.strike}" data-oc-side="call">${Number(r.strike).toLocaleString()}${tagsHtml}</td>
+          ${pCols.map((c) => fmtCell(r.put, c.k, "put", r.strike)).join("")}
+        </tr>`);
+    }
+    body.innerHTML = htmlParts.join("");
+  }
+
+  function renderOcInspector(data) {
+    const content = document.getElementById("ocInspContent");
+    const stageBtn = document.getElementById("btnOcStageF4");
+    if (!content) return;
+    const sel = _ocState.selected;
+    if (!sel) {
+      content.innerHTML = `<span class="oc-insp-empty">Click any Call, Put, or Strike row to inspect Intrinsic/Extrinsic value, Book Depth, Breakeven, P(ITM), Margin, RT Fee, and stage in F4 FnO.</span>`;
+      stageBtn?.classList.add("hidden");
+      return;
+    }
+    const row = (data.strikes || []).find((r) => Math.abs(r.strike - sel.strike) < 1e-6);
+    const leg = row ? row[sel.side] : null;
+    if (!leg) {
+      content.innerHTML = `<span class="oc-insp-empty">No ${sel.side.toUpperCase()} contract listed at strike $${Number(sel.strike).toLocaleString()}.</span>`;
+      stageBtn?.classList.add("hidden");
+      return;
+    }
+    content.innerHTML = `
+      <div class="oc-insp-grid">
+        <span class="oc-insp-sym">${_paEsc(leg.symbol)}</span>
+        <span class="oc-insp-kv"><b>TYPE</b>${sel.side.toUpperCase()} ${leg.itm ? "ITM" : "OTM"}</span>
+        <span class="oc-insp-kv"><b>INTR / EXTR</b>$${Number(leg.intrinsic).toFixed(1)} / $${Number(leg.extrinsic).toFixed(1)}</span>
+        <span class="oc-insp-kv"><b>DEPTH</b>${Number(leg.bid_size || 0).toFixed(0)} × ${Number(leg.ask_size || 0).toFixed(0)}</span>
+        <span class="oc-insp-kv"><b>BE</b>$${Number(leg.breakeven).toLocaleString()}</span>
+        <span class="oc-insp-kv"><b>P(ITM)</b>${leg.prob_itm_pct != null ? leg.prob_itm_pct + "%" : "--"}</span>
+        <span class="oc-insp-kv"><b>1L BUY</b>$${Number(leg.long_debit_usd).toFixed(2)}</span>
+        <span class="oc-insp-kv"><b>1L SHORT (10x/50x)</b>$${Number(leg.short_margin_10x_usd).toFixed(2)} / $${Number(leg.short_margin_50x_usd).toFixed(2)}</span>
+        <span class="oc-insp-kv"><b>EST RT FEE</b>$${Number(leg.est_rt_fee_usd).toFixed(3)}</span>
+        <span class="oc-insp-kv"><b>IV (B/M/A)</b>${leg.bid_iv_pct ?? "-"}/${leg.mark_iv_pct ?? "-"}/${leg.ask_iv_pct ?? "-"}%</span>
+      </div>`;
+    stageBtn?.classList.remove("hidden");
+  }
+
+  function stageSelectedInF4() {
+    const sel = _ocState.selected;
+    const data = _ocState.data;
+    if (!sel || !data) return;
+    setActiveView("options", true);
+    setTimeout(() => {
+      const uSel = document.getElementById("optUnderlyingSelect");
+      if (uSel) { uSel.value = data.underlying; uSel.dispatchEvent(new Event("change")); }
+      const tSel = document.getElementById("optTypeSelect");
+      if (tSel) {
+        tSel.value = sel.side === "call" ? "long_call" : "long_put";
+        tSel.dispatchEvent(new Event("change"));
+      }
+      const bVal = (data.selected_expiry || {}).bucket;
+      if (bVal) {
+        const bBtn = document.querySelector(`[data-expiry-bucket="${bVal}"]`);
+        bBtn?.click();
+      }
+    }, 80);
+  }
+
+  function _ocPrepCanvas(id) {
+    const c = document.getElementById(id);
+    if (!c) return null;
+    const rect = c.getBoundingClientRect();
+    const w = Math.max(180, Math.floor(rect.width || 300));
+    const h = Math.max(90, Math.floor(rect.height || 120));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    c.width = w * dpr;
+    c.height = h * dpr;
+    const ctx = c.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { ctx, w, h };
+  }
+
+  function drawOcAllCharts(data) {
+    drawOcOiChart(data);
+    drawOcSmileChart(data);
+    drawOcTermChart(data);
+  }
+
+  function drawOcOiChart(data) {
+    const pc = _ocPrepCanvas("ocChartOi");
+    if (!pc) return;
+    const { ctx, w, h } = pc;
+    const pts = ((data.charts || {}).oi_profile) || [];
+    if (!pts.length) return;
+    const padL = 32, padR = 8, padT = 8, padB = 18;
+    const pw = w - padL - padR, ph = h - padT - padB;
+    const maxOi = Math.max(1e-6, ...pts.map((p) => Math.max(p.call_oi, p.put_oi)));
+    const slotW = pw / pts.length;
+    const barW = Math.max(2, slotW * 0.36);
+
+    ctx.strokeStyle = "rgba(148,163,184,0.16)";
+    ctx.beginPath();
+    ctx.moveTo(padL, padT + ph);
+    ctx.lineTo(padL + pw, padT + ph);
+    ctx.stroke();
+
+    const mp = (data.summary || {}).max_pain_strike;
+    pts.forEach((p, i) => {
+      const x0 = padL + i * slotW;
+      const ch = (p.call_oi / maxOi) * ph;
+      const phh = (p.put_oi / maxOi) * ph;
+      ctx.fillStyle = "rgba(239,68,68,0.85)";
+      ctx.fillRect(x0 + slotW * 0.1, padT + ph - ch, barW, ch);
+      ctx.fillStyle = "rgba(34,197,94,0.85)";
+      ctx.fillRect(x0 + slotW * 0.1 + barW + 1, padT + ph - phh, barW, phh);
+      if (mp && Math.abs(p.strike - mp) < 1e-6) {
+        ctx.strokeStyle = "#f59e0b";
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(x0 + slotW / 2, padT);
+        ctx.lineTo(x0 + slotW / 2, padT + ph);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    });
+
+    ctx.fillStyle = "#64748b";
+    ctx.font = "10px IBM Plex Mono, monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(maxOi.toFixed(1), padL - 3, padT + 9);
+    ctx.fillText("0", padL - 3, padT + ph);
+    ctx.textAlign = "center";
+    const step = Math.max(1, Math.floor(pts.length / 4));
+    for (let i = 0; i < pts.length; i += step) {
+      ctx.fillText(Math.round(pts[i].strike / 1000) + "k", padL + (i + 0.5) * slotW, h - 4);
+    }
+  }
+
+  function drawOcSmileChart(data) {
+    const pc = _ocPrepCanvas("ocChartSmile");
+    if (!pc) return;
+    const { ctx, w, h } = pc;
+    const pts = ((data.charts || {}).vol_smile) || [];
+    if (!pts.length) return;
+    const vals = [];
+    pts.forEach((p) => { if (p.call_iv_pct != null) vals.push(p.call_iv_pct); if (p.put_iv_pct != null) vals.push(p.put_iv_pct); });
+    if (!vals.length) return;
+    const minV = Math.max(0, Math.min(...vals) - 3);
+    const maxV = Math.max(minV + 5, Math.max(...vals) + 3);
+    const padL = 32, padR = 8, padT = 8, padB = 18;
+    const pw = w - padL - padR, ph = h - padT - padB;
+    const xAt = (i) => padL + (pts.length <= 1 ? pw / 2 : (i / (pts.length - 1)) * pw);
+    const yAt = (v) => padT + ph - ((v - minV) / (maxV - minV)) * ph;
+
+    const plotSeries = (key, color) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      let started = false;
+      pts.forEach((p, i) => {
+        const v = p[key];
+        if (v == null) return;
+        const x = xAt(i), y = yAt(v);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    };
+    plotSeries("call_iv_pct", "#38bdf8");
+    plotSeries("put_iv_pct", "#f59e0b");
+
+    ctx.fillStyle = "#64748b";
+    ctx.font = "10px IBM Plex Mono, monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(maxV.toFixed(0) + "%", padL - 3, padT + 9);
+    ctx.fillText(minV.toFixed(0) + "%", padL - 3, padT + ph);
+    ctx.textAlign = "center";
+    const step = Math.max(1, Math.floor(pts.length / 4));
+    for (let i = 0; i < pts.length; i += step) {
+      ctx.fillText(Math.round(pts[i].strike / 1000) + "k", xAt(i), h - 4);
+    }
+  }
+
+  function drawOcTermChart(data) {
+    const pc = _ocPrepCanvas("ocChartTerm");
+    if (!pc) return;
+    const { ctx, w, h } = pc;
+    const pts = (((data.charts || {}).term_structure) || []).filter((p) => p.atm_iv_pct != null);
+    if (!pts.length) return;
+    const vals = pts.map((p) => p.atm_iv_pct);
+    const minV = Math.max(0, Math.min(...vals) - 4);
+    const maxV = Math.max(minV + 5, Math.max(...vals) + 4);
+    const padL = 32, padR = 10, padT = 10, padB = 18;
+    const pw = w - padL - padR, ph = h - padT - padB;
+    const xAt = (i) => padL + (pts.length <= 1 ? pw / 2 : (i / (pts.length - 1)) * pw);
+    const yAt = (v) => padT + ph - ((v - minV) / (maxV - minV)) * ph;
+
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    pts.forEach((p, i) => {
+      const x = xAt(i), y = yAt(p.atm_iv_pct);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    pts.forEach((p, i) => {
+      const x = xAt(i), y = yAt(p.atm_iv_pct);
+      ctx.fillStyle = "#0b111b";
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    });
+
+    ctx.fillStyle = "#64748b";
+    ctx.font = "10px IBM Plex Mono, monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(maxV.toFixed(0) + "%", padL - 3, padT + 9);
+    ctx.fillText(minV.toFixed(0) + "%", padL - 3, padT + ph);
+    ctx.textAlign = "center";
+    const step = Math.max(1, Math.ceil(pts.length / 5));
+    for (let i = 0; i < pts.length; i += step) {
+      const lbl = pts[i].dte_hours < 48 ? `${Math.round(pts[i].dte_hours)}h` : `${Math.round(pts[i].dte_hours / 24)}d`;
+      ctx.fillText(lbl, xAt(i), h - 4);
     }
   }
 })();
