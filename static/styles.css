@@ -8718,3 +8718,299 @@ a:focus-visible {
   justify-content: flex-end;
   align-items: center;
 }
+
+/* ==========================================================================
+   F4 FnO ONE-SCREEN COMPACT LAYOUT (BALANCED BUILDER + VISIBLE LOG DECK)
+   Ensures KPI strip, Per-Tranche Tracker & Execution Log stay above the fold
+   ========================================================================== */
+#optionsView.opt-fullscreen-view {
+  padding: 5px 12px 6px;
+  gap: 5px;
+}
+
+#optionsView .opt-fs-header {
+  padding: 4px 12px;
+}
+
+#optionsView .opt-fs-title-wrap {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+#optionsView .opt-fs-title-text {
+  min-width: 0;
+  overflow: hidden;
+}
+
+#optionsView #optMasterSub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#optionsView .opt-session-guard-bar {
+  padding: 3px 10px;
+  gap: 6px 10px;
+  flex-wrap: nowrap;
+}
+
+#optionsView .opt-sess-guard-left,
+#optionsView .opt-sess-guard-right {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+@media (max-width: 1220px) {
+  #optionsView .opt-sess-guard-hint {
+    display: none;
+  }
+}
+
+#optionsView .opt-fs-builder {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+#optionsView .opt-fs-card .panel-hdr,
+#optionsView .opt-fs-table-panel .panel-hdr {
+  padding: 4px 10px;
+  min-height: 24px;
+}
+
+#optionsView .opt-fs-card-body {
+  padding: 6px 10px 7px;
+  gap: 5px;
+}
+
+#optionsView .opt-compact-field label,
+#optionsView .p-field label {
+  margin-bottom: 1px;
+  font-size: 8.5px;
+}
+
+#optionsView .opt-compact-field select,
+#optionsView .opt-compact-field input,
+#optionsView .opt-fs-card .p-field input,
+#optionsView .opt-fs-card .p-field select,
+#optionsView .opt-side-seg,
+#optionsView .opt-lev-input-wrap {
+  height: 25px;
+  font-size: 10.5px;
+}
+
+#optionsView .opt-alloc-box {
+  padding: 3px 8px;
+  font-size: 9.5px;
+}
+
+#optionsView .opt-spec-legs {
+  padding: 4px 9px 3px;
+  gap: 3px;
+}
+
+#optionsView .opt-spec-footer {
+  padding: 4px 9px 4px;
+}
+
+#optionsView .opt-spec-meta {
+  font-size: 9.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#optionsView .opt-exit-block {
+  gap: 4px;
+}
+
+#optionsView .opt-exit-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+#optionsView .opt-exit-row,
+#optionsView .opt-subrule-box {
+  padding: 5px 7px;
+  gap: 3px;
+}
+
+#optionsView .opt-exit-inputs select,
+#optionsView .opt-exit-inputs input {
+  height: 23px;
+  font-size: 10px;
+}
+
+#optionsView .opt-extra-rules-grid.opt-dual-subrule {
+  display: grid;
+  grid-template-columns: 0.92fr 1.08fr;
+  gap: 6px;
+  align-items: stretch;
+}
+
+#optionsView .opt-p0-guards-box {
+  margin-top: 0;
+}
+
+#optionsView .opt-p0-guards-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px 6px;
+  margin-top: 1px;
+  align-items: center;
+}
+
+#optionsView .opt-p0-guards-row .opt-mini-in {
+  min-width: 0;
+  justify-content: space-between;
+}
+
+#optionsView .opt-p0-guards-row .opt-mini-in input {
+  width: 42px;
+  padding: 0 3px;
+}
+
+#optionsView .opt-p0-guards-row .opt-tsl-check {
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+#optionsView .opt-mini-in {
+  height: 22px;
+  font-size: 9.5px;
+}
+
+#optionsView .opt-subrule-hint {
+  font-size: 9px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#optionsView .opt-schedule-box {
+  margin-top: 0;
+  padding: 5px 8px;
+  gap: 3px;
+}
+
+#optionsView .opt-schedule-row {
+  margin-top: 1px;
+  gap: 4px 6px;
+  flex-wrap: nowrap;
+}
+
+#optionsView .opt-time12-group {
+  padding: 1px 5px;
+}
+
+#optionsView .opt-time12-sel,
+#optionsView .opt-time12-ampm {
+  font-size: 10.5px;
+  padding: 1px;
+}
+
+#optionsView .opt-kpi-wrapper {
+  flex-shrink: 0;
+}
+
+#optionsView .opt-entered-bar {
+  padding: 4px 12px;
+}
+
+#optionsView #optKpiStrip.opt-kpi-strip {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr 1fr;
+  padding: 5px 8px;
+  gap: 6px;
+}
+
+#optionsView .opt-kpi-cluster {
+  padding: 5px 9px;
+  gap: 2px 10px;
+}
+
+#optionsView .opt-kpi-lbl {
+  font-size: 8.5px;
+}
+
+#optionsView .opt-kpi-val {
+  font-size: 12px;
+  line-height: 1.15;
+}
+
+#optionsView #optKpiLiveComb,
+#optionsView #optKpiPnl {
+  font-size: 13.5px;
+  line-height: 1.15;
+}
+
+#optionsView .opt-fs-tables {
+  display: grid;
+  grid-template-columns: 1.45fr 1fr;
+  gap: 8px;
+  flex: 1 1 0;
+  min-height: 160px;
+  overflow: hidden;
+}
+
+#optionsView .bb-table thead th {
+  padding: 5px 8px;
+}
+
+#optionsView .bb-table tbody td {
+  padding: 4px 8px;
+  font-size: 10.5px;
+}
+
+@media (max-width: 1120px) and (min-width: 961px) {
+  #optionsView.opt-fullscreen-view {
+    overflow: hidden;
+  }
+  #optionsView .opt-fs-builder {
+    grid-template-columns: 1fr 1fr;
+  }
+  #optionsView .opt-fs-tables {
+    grid-template-columns: 1.35fr 1fr;
+  }
+  #optionsView #optKpiStrip.opt-kpi-strip {
+    grid-template-columns: 1fr 1.15fr 1fr;
+  }
+  #optionsView .opt-exit-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  #optionsView .opt-schedule-row {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 960px) {
+  #optionsView.opt-fullscreen-view {
+    overflow-y: auto;
+  }
+  #optionsView .opt-fs-builder {
+    grid-template-columns: 1fr;
+  }
+  #optionsView .opt-extra-rules-grid.opt-dual-subrule {
+    grid-template-columns: 1fr;
+  }
+  #optionsView #optKpiStrip.opt-kpi-strip {
+    grid-template-columns: 1fr;
+  }
+  #optionsView .opt-fs-tables {
+    grid-template-columns: 1fr;
+    flex: none;
+    overflow: visible;
+    min-height: auto;
+  }
+  #optionsView .opt-fs-table-panel {
+    min-height: 220px;
+    max-height: 280px;
+  }
+  #optionsView .opt-schedule-row {
+    flex-wrap: wrap;
+  }
+}

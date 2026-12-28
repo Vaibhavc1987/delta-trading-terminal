@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261228i" />
+  <link rel="stylesheet" href="/styles.css?v=20261228k" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -1168,8 +1168,8 @@
               </div>
             </div>
 
-            <!-- TRAILING PROFIT SL (PER-CYCLE) -->
-            <div class="opt-extra-rules-grid opt-single-subrule">
+            <!-- TRAILING PROFIT SL & P0 RISK GUARDS (BALANCED 2-COLUMN ROW) -->
+            <div class="opt-extra-rules-grid opt-dual-subrule">
               <div class="opt-subrule-box">
                 <div class="opt-exit-lbl">
                   <label class="opt-tsl-check" for="optTslEnabled" title="Locks in profit automatically if the trade pulls back from its peak profit">
@@ -1215,53 +1215,55 @@
                 </div>
                 <div class="opt-subrule-hint" id="optFeeBeHint">Fee breakeven: -- · Applies globally to active &amp; upcoming cycles</div>
               </div>
-              <div class="opt-subrule-box opt-schedule-box" id="optScheduleBox">
-                <div class="opt-exit-lbl">
-                  <label class="opt-tsl-check" for="optScheduleEnabled" title="Enable automatic Start &amp; Stop time window in 12-hour AM/PM IST format">
-                    <input type="checkbox" id="optScheduleEnabled" />
-                    <span class="cyan" style="font-weight:700;">TRADING TIME WINDOW (IST)</span>
-                  </label>
-                  <span class="opt-rule-badge locked" id="optScheduleBadge">OFF</span>
-                </div>
-                <div class="opt-schedule-row" id="optScheduleControlsRow">
-                  <div class="opt-time12-group" title="Start time in 12-hour AM/PM IST format">
-                    <span class="opt-time12-lbl">START</span>
-                    <select id="optSchedStartHr" class="opt-time12-sel" aria-label="Start Hour">
-                      <option value="01">01</option><option value="02">02</option><option value="03">03</option>
-                      <option value="04">04</option><option value="05">05</option><option value="06">06</option>
-                      <option value="07">07</option><option value="08">08</option><option value="09">09</option>
-                      <option value="10">10</option><option value="11">11</option><option value="12" selected>12</option>
-                    </select>
-                    <span class="opt-time12-colon">:</span>
-                    <select id="optSchedStartMin" class="opt-time12-sel" aria-label="Start Minute"></select>
-                    <select id="optSchedStartAmPm" class="opt-time12-ampm" aria-label="Start AM/PM">
-                      <option value="AM" selected>AM</option>
-                      <option value="PM">PM</option>
-                    </select>
-                  </div>
-                  <span class="opt-time12-arrow">→</span>
-                  <div class="opt-time12-group" title="Stop time in 12-hour AM/PM IST format">
-                    <span class="opt-time12-lbl">STOP</span>
-                    <select id="optSchedStopHr" class="opt-time12-sel" aria-label="Stop Hour">
-                      <option value="01" selected>01</option><option value="02">02</option><option value="03">03</option>
-                      <option value="04">04</option><option value="05">05</option><option value="06">06</option>
-                      <option value="07">07</option><option value="08">08</option><option value="09">09</option>
-                      <option value="10">10</option><option value="11">11</option><option value="12">12</option>
-                    </select>
-                    <span class="opt-time12-colon">:</span>
-                    <select id="optSchedStopMin" class="opt-time12-sel" aria-label="Stop Minute"></select>
-                    <select id="optSchedStopAmPm" class="opt-time12-ampm" aria-label="Stop AM/PM">
-                      <option value="AM">AM</option>
-                      <option value="PM" selected>PM</option>
-                    </select>
-                  </div>
-                  <label class="opt-tsl-check opt-sched-exit-chk" for="optScheduleExitOnStop" title="Close open positions at Market on Stop Time and wait for next Start Time. If unchecked, open positions stay managed by TP/SL while new entries pause.">
-                    <input type="checkbox" id="optScheduleExitOnStop" checked />
-                    <span>EXIT AT STOP</span>
-                  </label>
-                </div>
-                <div class="opt-subrule-hint" id="optScheduleHint">OFF · Runs 24/7 — enable to define Start &amp; Stop window (12hr AM/PM IST)</div>
+            </div>
+
+            <!-- TRADING TIME WINDOW (IST, 12-HOUR AM/PM) — FULL WIDTH BELOW TSL & P0 GUARDS -->
+            <div class="opt-subrule-box opt-schedule-box" id="optScheduleBox">
+              <div class="opt-exit-lbl">
+                <label class="opt-tsl-check" for="optScheduleEnabled" title="Enable automatic Start &amp; Stop time window in 12-hour AM/PM IST format">
+                  <input type="checkbox" id="optScheduleEnabled" />
+                  <span class="cyan" style="font-weight:700;">TRADING TIME WINDOW (IST)</span>
+                </label>
+                <span class="opt-rule-badge locked" id="optScheduleBadge">OFF</span>
               </div>
+              <div class="opt-schedule-row" id="optScheduleControlsRow">
+                <div class="opt-time12-group" title="Start time in 12-hour AM/PM IST format">
+                  <span class="opt-time12-lbl">START</span>
+                  <select id="optSchedStartHr" class="opt-time12-sel" aria-label="Start Hour">
+                    <option value="01">01</option><option value="02">02</option><option value="03">03</option>
+                    <option value="04">04</option><option value="05">05</option><option value="06">06</option>
+                    <option value="07">07</option><option value="08">08</option><option value="09">09</option>
+                    <option value="10">10</option><option value="11">11</option><option value="12" selected>12</option>
+                  </select>
+                  <span class="opt-time12-colon">:</span>
+                  <select id="optSchedStartMin" class="opt-time12-sel" aria-label="Start Minute"></select>
+                  <select id="optSchedStartAmPm" class="opt-time12-ampm" aria-label="Start AM/PM">
+                    <option value="AM" selected>AM</option>
+                    <option value="PM">PM</option>
+                  </select>
+                </div>
+                <span class="opt-time12-arrow">→</span>
+                <div class="opt-time12-group" title="Stop time in 12-hour AM/PM IST format">
+                  <span class="opt-time12-lbl">STOP</span>
+                  <select id="optSchedStopHr" class="opt-time12-sel" aria-label="Stop Hour">
+                    <option value="01" selected>01</option><option value="02">02</option><option value="03">03</option>
+                    <option value="04">04</option><option value="05">05</option><option value="06">06</option>
+                    <option value="07">07</option><option value="08">08</option><option value="09">09</option>
+                    <option value="10">10</option><option value="11">11</option><option value="12">12</option>
+                  </select>
+                  <span class="opt-time12-colon">:</span>
+                  <select id="optSchedStopMin" class="opt-time12-sel" aria-label="Stop Minute"></select>
+                  <select id="optSchedStopAmPm" class="opt-time12-ampm" aria-label="Stop AM/PM">
+                    <option value="AM">AM</option>
+                    <option value="PM" selected>PM</option>
+                  </select>
+                </div>
+                <label class="opt-tsl-check opt-sched-exit-chk" for="optScheduleExitOnStop" title="Close open positions at Market on Stop Time and wait for next Start Time. If unchecked, open positions stay managed by TP/SL while new entries pause.">
+                  <input type="checkbox" id="optScheduleExitOnStop" checked />
+                  <span>EXIT AT STOP</span>
+                </label>
+              </div>
+              <div class="opt-subrule-hint" id="optScheduleHint">OFF · Runs 24/7 — enable to define Start &amp; Stop window (12hr AM/PM IST)</div>
             </div>
           </div>
         </div>
@@ -2752,6 +2754,6 @@
   </div>
 
   <script src="/chart.js?v=20261226c"></script>
-  <script src="/app.js?v=20261228i"></script>
+  <script src="/app.js?v=20261228k"></script>
 </body>
 </html>
