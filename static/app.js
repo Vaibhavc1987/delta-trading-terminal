@@ -277,7 +277,10 @@
     crossStrategyLock: loadSavedCrossLock(),
     algoServerStatus: { running: false, last_tick_ts: 0, last_summary: "IDLE", executed_count: 0 },
     lastKnownAlgoExecCount: null,
-    activeView: localStorage.getItem("delta_active_view") === "options" ? "options" : "futures",
+    activeView: (() => {
+      const v = localStorage.getItem("delta_active_view");
+      return (v === "options" || v === "pure_algos") ? v : "futures";
+    })(),
     opt: {
       underlying: "BTC",
       strategyType: "straddle",
@@ -421,6 +424,7 @@
       renderOptionsAutoRefreshBtn();
     }, 1000);
     pollOptionsStrategyStatus(true);
+    pollPureAlgosStatus(false);
     setActiveView(state.activeView, false);
   });
 
@@ -3704,6 +3708,9 @@
     document.getElementById("btnViewOptions")?.addEventListener("click", () => {
       setActiveView("options", true);
     });
+    document.getElementById("btnViewPureAlgos")?.addEventListener("click", () => {
+      setActiveView("pure_algos", true);
+    });
     bindOptionsStrategyUI();
     bindQuickChartUI();
 
@@ -4170,6 +4177,9 @@
       } else if (e.key === "F4") {
         e.preventDefault();
         setActiveView(state.activeView === "options" ? "futures" : "options", true);
+      } else if (e.key === "F8") {
+        e.preventDefault();
+        setActiveView(state.activeView === "pure_algos" ? "futures" : "pure_algos", true);
       } else if (e.key === "F5") {
         e.preventDefault();
         document.getElementById("btnOpenMcp").click();
@@ -5422,10 +5432,10 @@
   }
 
   // =========================================================================
-  // FULL-SCREEN WORKSPACE VIEW SWITCHER (FUTURES STRATEGY <-> F4 OPTIONS)
+  // FULL-SCREEN WORKSPACE VIEW SWITCHER (FUTURES | F4 FnO | F8 PURE ALGOS)
   // =========================================================================
   function setActiveView(view, persist = true) {
-    const next = view === "options" ? "options" : "futures";
+    const next = view === "options" ? "options" : (view === "pure_algos" ? "pure_algos" : "futures");
     state.activeView = next;
     if (persist) {
       localStorage.setItem("delta_active_view", next);
@@ -5433,16 +5443,24 @@
 
     const futEl = document.getElementById("futuresView");
     const optEl = document.getElementById("optionsView");
+    const paEl = document.getElementById("pureAlgosView");
     if (futEl) futEl.classList.toggle("hidden", next !== "futures");
     if (optEl) optEl.classList.toggle("hidden", next !== "options");
+    if (paEl) paEl.classList.toggle("hidden", next !== "pure_algos");
     document.body.classList.toggle("options-view-active", next === "options");
+    document.body.classList.toggle("pure-algos-view-active", next === "pure_algos");
 
     document.getElementById("btnViewFutures")?.classList.toggle("active", next === "futures");
     document.getElementById("btnViewOptions")?.classList.toggle("active", next === "options");
+    document.getElementById("btnViewPureAlgos")?.classList.toggle("active", next === "pure_algos");
 
     if (next === "options") {
+      stopPureAlgosPoller();
       activateOptionsView();
+    } else if (next === "pure_algos") {
+      activatePureAlgosView();
     } else {
+      stopPureAlgosPoller();
       // Ensure all visible HTML5 charts re-measure cleanly after unhiding Futures view
       requestAnimationFrame(() => {
         for (let i = 0; i < state.layoutCount; i++) {
@@ -10012,5 +10030,375 @@
     document.getElementById("modalQuickChart")?.addEventListener("click", (e) => {
       if (e.target.id === "modalQuickChart") closeQuickChartModal();
     });
+  }
+
+  // =========================================================================
+  // F8 // PURE ALGOS — BACKTEST-VALIDATED WEEKLY SYSTEM PRESETS
+  // =========================================================================
+  let _paPoller = null;
+  let _paData = null;
+  let _paBound = false;
+
+  function _paEsc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function activatePureAlgosView() {
+    if (!_paBound) {
+      _paBound = true;
+      document.getElementById("btnPaRefresh")?.addEventListener("click", () => {
+        pollPureAlgosStatus(true);
+      });
+      document.getElementById("paCardsGrid")?.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-pa-action]");
+        if (!btn) return;
+        const action = btn.dataset.paAction;
+        const pid = btn.dataset.paId;
+        const val = btn.dataset.paVal;
+        if (!pid) return;
+        if (action === "mode") paUpdateConfig(pid, { mode: val });
+        else if (action === "lev") paUpdateConfig(pid, { leverage: Number(val) });
+        else if (action === "alloc") paUpdateConfig(pid, { alloc_pct: Number(val) });
+        else if (action === "start") paStartPreset(pid);
+        else if (action === "stop") paStopPreset(pid);
+        else if (action === "exit") paExitPreset(pid);
+        else if (action === "reset") paResetPreset(pid);
+      });
+    }
+    pollPureAlgosStatus(false);
+    startPureAlgosPoller();
+  }
+
+  function startPureAlgosPoller() {
+    stopPureAlgosPoller();
+    _paPoller = setInterval(() => {
+      if (state.activeView === "pure_algos") {
+        pollPureAlgosStatus(false);
+      }
+    }, 3000);
+  }
+
+  function stopPureAlgosPoller() {
+    if (_paPoller) {
+      clearInterval(_paPoller);
+      _paPoller = null;
+    }
+  }
+
+  async function pollPureAlgosStatus(force = false) {
+    try {
+      const data = await apiGet(`/api/pure-algos/status${force ? "?refresh=1" : ""}`);
+      if (!data || data.success === false) return;
+      _paData = data;
+      const led = document.getElementById("pureAlgosLed");
+      if (led) {
+        const on = Number(data.active_count || 0) > 0;
+        led.classList.toggle("led-on", on);
+        led.classList.toggle("led-off", !on);
+      }
+      if (state.activeView === "pure_algos") {
+        renderPureAlgosView(data);
+      }
+    } catch (_err) {
+      /* ignore transient poll error */
+    }
+  }
+
+  async function paUpdateConfig(presetId, patch) {
+    if (patch.mode === "live") {
+      if (!state.hasCredentials) {
+        alert("Add your Delta Exchange India Prod API keys in F6 KEYS before switching a Pure Algo to LIVE mode.");
+        return;
+      }
+      if (!window.confirm("Switch this Pure Algo preset to LIVE PROD (real funds on Delta Exchange India)?")) {
+        return;
+      }
+    }
+    const resp = await apiPost("/api/pure-algos/preset/config", { preset_id: presetId, ...patch });
+    if (resp && resp.action_result && resp.action_result.success === false) {
+      alert(resp.action_result.error || "Could not update preset configuration.");
+    }
+    if (resp && resp.presets) {
+      _paData = resp;
+      renderPureAlgosView(resp);
+    }
+  }
+
+  async function paStartPreset(presetId) {
+    const match = (_paData?.presets || []).find((p) => p.spec.id === presetId);
+    const mode = match?.config?.mode || "paper";
+    if (mode === "live") {
+      if (!state.hasCredentials) {
+        alert("Add Delta India Prod API keys in F6 KEYS before starting LIVE.");
+        return;
+      }
+      if (!window.confirm(`ARM "${match?.spec?.name || presetId}" in LIVE PROD mode?\nWhen gate conditions pass, real market orders will be placed on Delta Exchange India.`)) {
+        return;
+      }
+    }
+    const resp = await apiPost("/api/pure-algos/preset/start", { preset_id: presetId, mode });
+    if (resp && resp.success === false) {
+      alert(resp.error || "Start failed.");
+      return;
+    }
+    if (resp && resp.action_result && resp.action_result.success === false) {
+      alert(resp.action_result.error || "Start failed.");
+    }
+    if (resp && resp.presets) {
+      _paData = resp;
+      renderPureAlgosView(resp);
+    }
+  }
+
+  async function paStopPreset(presetId) {
+    const resp = await apiPost("/api/pure-algos/preset/stop", { preset_id: presetId });
+    if (resp && resp.presets) {
+      _paData = resp;
+      renderPureAlgosView(resp);
+    }
+  }
+
+  async function paExitPreset(presetId) {
+    const match = (_paData?.presets || []).find((p) => p.spec.id === presetId);
+    if (match?.position && match.position.mode === "live") {
+      if (!window.confirm(`Force-close LIVE position for "${match.spec.name}" at market?`)) return;
+    }
+    const resp = await apiPost("/api/pure-algos/preset/exit", { preset_id: presetId });
+    if (resp && resp.presets) {
+      _paData = resp;
+      renderPureAlgosView(resp);
+    }
+  }
+
+  async function paResetPreset(presetId) {
+    const resp = await apiPost("/api/pure-algos/preset/reset", { preset_id: presetId });
+    if (resp && resp.action_result && resp.action_result.success === false) {
+      alert(resp.action_result.error || "Reset failed.");
+    }
+    if (resp && resp.presets) {
+      _paData = resp;
+      renderPureAlgosView(resp);
+    }
+  }
+
+  function renderPureAlgosView(data) {
+    const tel = data.telemetry || {};
+    const reg = tel.regime || {};
+
+    const spotEl = document.getElementById("paTelSpot");
+    if (spotEl) spotEl.textContent = tel.spot_price > 0 ? `$${Number(tel.spot_price).toLocaleString("en-US", { maximumFractionDigits: 1 })}` : "--";
+
+    const regEl = document.getElementById("paTelRegime");
+    if (regEl) {
+      const tr = reg.trend || "NEUTRAL";
+      const adxStr = reg.adx != null ? ` · ADX ${Number(reg.adx).toFixed(1)}` : "";
+      regEl.textContent = `${tr}${adxStr}`;
+      regEl.className = "pa-stat-val " + (tr === "BULL" ? "green" : tr === "BEAR" ? "red" : "amber");
+    }
+
+    const expEl = document.getElementById("paTelExpiry");
+    if (expEl) {
+      expEl.textContent = tel.weekly_expiry_label && tel.weekly_expiry_label !== "--"
+        ? tel.weekly_expiry_label.replace(/^WEEKLY · /, "")
+        : "--";
+    }
+
+    const ivEl = document.getElementById("paTelIv");
+    if (ivEl) {
+      const ivStr = tel.weekly_iv_pct != null ? `${Number(tel.weekly_iv_pct).toFixed(1)}%` : "--";
+      const ivrStr = tel.weekly_iv_rank != null ? `IVR ${Number(tel.weekly_iv_rank).toFixed(0)}` : "--";
+      ivEl.textContent = `${ivStr} / ${ivrStr}`;
+      ivEl.className = "pa-stat-val " + (tel.weekly_iv_rank >= 50 ? "amber" : "cyan");
+    }
+
+    const balEl = document.getElementById("paTelBal");
+    if (balEl) {
+      const pStr = `$${Number(data.paper_balance || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+      const lStr = data.live_balance != null ? `$${Number(data.live_balance).toFixed(2)}` : "N/A";
+      balEl.textContent = `${pStr} / ${lStr}`;
+    }
+
+    const updEl = document.getElementById("paUpdatedMeta");
+    if (updEl) updEl.textContent = `Synced ${tel.updated_label || "--"}`;
+
+    const grid = document.getElementById("paCardsGrid");
+    if (grid) {
+      grid.innerHTML = (data.presets || []).map((item) => {
+        const s = item.spec;
+        const c = item.config;
+        const st = item.state;
+        const pv = item.preview || {};
+        const pos = item.position;
+        const pr = s.proof || {};
+        const hasPos = !!pos;
+        const isRun = !!st.running;
+        const cardCls = `pa-card${hasPos ? " has-pos" : (isRun ? " is-running" : "")}`;
+        const runBadge = hasPos
+          ? `<span class="pa-run-badge open">● OPEN ${pos.lots}L (${_paEsc(String(pos.mode || "paper").toUpperCase())})</span>`
+          : (isRun ? `<span class="pa-run-badge armed">● ARMED (${_paEsc(c.mode.toUpperCase())})</span>` : `<span class="pa-run-badge idle">IDLE</span>`);
+
+        const levBtns = s.allowed_leverages.map((lv) =>
+          `<button type="button" class="pa-pill-btn${c.leverage === lv ? " active" : ""}" data-pa-action="lev" data-pa-id="${_paEsc(s.id)}" data-pa-val="${lv}" ${hasPos ? "disabled" : ""}>${lv}x</button>`
+        ).join("");
+        const allocBtns = s.allowed_allocs.map((al) =>
+          `<button type="button" class="pa-pill-btn${Math.abs(c.alloc_pct - al) < 1e-6 ? " active" : ""}" data-pa-action="alloc" data-pa-id="${_paEsc(s.id)}" data-pa-val="${al}">${al}%</button>`
+        ).join("");
+
+        const legsTxt = (pv.legs || []).length
+          ? pv.legs.map((l) => `${l.symbol} (B:${Number(l.bid).toFixed(1)}/A:${Number(l.ask).toFixed(1)})`).join(" + ")
+          : "Loading weekly option strikes...";
+
+        const posHtml = hasPos && pos.live ? (() => {
+          const lv = pos.live;
+          const cls = lv.net_usd >= 0 ? "pa-pnl-pos" : "pa-pnl-neg";
+          const sign = lv.net_usd >= 0 ? "+" : "";
+          const pSyms = (pos.legs || []).map((l) => l.symbol).join(" + ");
+          return `
+            <div class="pa-pos-box">
+              <div class="pa-pos-top">
+                <span>${_paEsc(pSyms)}</span>
+                <span class="${cls}">${sign}$${Number(lv.net_usd).toFixed(2)} (${sign}${Number(lv.net_pct).toFixed(1)}%)</span>
+              </div>
+              <div class="pa-cost-txt">Entry $${Number(pos.combined_entry_px).toFixed(1)} → Live $${Number(lv.combined_exit_px).toFixed(1)} · Fee $${Number(lv.est_fee_usd).toFixed(3)} · ${Number(lv.mins_to_expiry / 60).toFixed(1)}h left</div>
+            </div>`;
+        })() : "";
+
+        return `
+          <article class="${cardCls}">
+            <div class="pa-card-hdr">
+              <div class="pa-rank-title">
+                <div class="pa-rank-row">
+                  <span class="pa-rank-pill">#${s.rank}</span>
+                  <span class="pa-tag-pill">${_paEsc(s.short_tag)}</span>
+                  <span class="pa-side-pill ${_paEsc(s.side)}">${_paEsc(s.side.toUpperCase())}</span>
+                </div>
+                <div class="pa-card-name">${_paEsc(s.name)}</div>
+              </div>
+              ${runBadge}
+            </div>
+
+            <div class="pa-proof-strip">
+              <div class="pa-proof-cell">
+                <span class="pa-proof-lbl">IS PF</span>
+                <span class="pa-proof-val pos">${Number(pr.is_pf).toFixed(2)}</span>
+              </div>
+              <div class="pa-proof-cell">
+                <span class="pa-proof-lbl">OOS PF</span>
+                <span class="pa-proof-val pos">${Number(pr.oos_pf).toFixed(2)}</span>
+              </div>
+              <div class="pa-proof-cell">
+                <span class="pa-proof-lbl">OOS CAGR</span>
+                <span class="pa-proof-val pos">+${Number(pr.oos_cagr).toFixed(1)}%</span>
+              </div>
+              <div class="pa-proof-cell">
+                <span class="pa-proof-lbl">OOS DD / LIQ</span>
+                <span class="pa-proof-val">${Number(pr.oos_dd).toFixed(1)}% / ${pr.liq}</span>
+              </div>
+            </div>
+
+            <div class="pa-spec-grid">
+              <div class="pa-spec-row">
+                <span class="pa-spec-k">DTE WINDOW</span>
+                <span class="pa-spec-v">${_paEsc(s.dte_label)}</span>
+              </div>
+              <div class="pa-spec-row">
+                <span class="pa-spec-k">GATE RULE</span>
+                <span class="pa-spec-v">${_paEsc(s.gate_label)}</span>
+              </div>
+              <div class="pa-spec-row">
+                <span class="pa-spec-k">EXIT / RISK</span>
+                <span class="pa-spec-v">${_paEsc(s.exit_label)}</span>
+              </div>
+              <div class="pa-spec-row">
+                <span class="pa-spec-k">OOS WR / SHARPE</span>
+                <span class="pa-spec-v">${Number(pr.oos_wr).toFixed(1)}% / ${Number(pr.oos_sharpe).toFixed(2)}</span>
+              </div>
+            </div>
+
+            <div class="pa-ctrl-bar">
+              <div class="pa-ctrl-group">
+                <span class="pa-ctrl-lbl">MODE</span>
+                <button type="button" class="pa-pill-btn mode-paper${c.mode === "paper" ? " active" : ""}" data-pa-action="mode" data-pa-id="${_paEsc(s.id)}" data-pa-val="paper" ${(hasPos || isRun) ? "disabled" : ""}>PAPER</button>
+                <button type="button" class="pa-pill-btn mode-live${c.mode === "live" ? " active" : ""}" data-pa-action="mode" data-pa-id="${_paEsc(s.id)}" data-pa-val="live" ${(hasPos || isRun) ? "disabled" : ""}>LIVE</button>
+              </div>
+              <div class="pa-ctrl-group">
+                <span class="pa-ctrl-lbl">LEV</span>
+                ${levBtns}
+              </div>
+              <div class="pa-ctrl-group">
+                <span class="pa-ctrl-lbl">ALLOC</span>
+                ${allocBtns}
+              </div>
+            </div>
+
+            <div class="pa-gate-box ${pv.gate_ok ? "gate-ok" : "gate-wait"}">
+              <div class="pa-gate-line">
+                <span class="pa-gate-status ${pv.gate_ok ? "ok" : "wait"}">${pv.gate_ok ? "✓" : "○"} ${_paEsc(pv.gate_reason || "Waiting...")}</span>
+                <span class="pa-cost-txt">Est ${pv.est_lots || 0}L</span>
+              </div>
+              <div class="pa-legs-txt">${_paEsc(legsTxt)}</div>
+              <div class="pa-cost-txt">Comb: $${Number(pv.combined_entry_px || 0).toFixed(1)} · Margin/Lot: $${Number(pv.lot_cost_usd || 0).toFixed(2)} (req $${Number(pv.req_per_lot_usd || 0).toFixed(2)})</div>
+            </div>
+
+            ${posHtml}
+
+            <div class="pa-status-line" title="${_paEsc(st.status_msg || "")}">${_paEsc(st.status_msg || "IDLE")} · Cycles: ${st.cycles_count || 0} · Realized: ${Number(st.realized_pnl_usd || 0) >= 0 ? "+" : ""}$${Number(st.realized_pnl_usd || 0).toFixed(2)}</div>
+
+            <div class="pa-actions">
+              <button type="button" class="pa-act-btn start" data-pa-action="start" data-pa-id="${_paEsc(s.id)}" ${isRun ? "disabled" : ""}>▶ START</button>
+              <button type="button" class="pa-act-btn stop" data-pa-action="stop" data-pa-id="${_paEsc(s.id)}" ${!isRun ? "disabled" : ""}>⏸ STOP</button>
+              <button type="button" class="pa-act-btn exit" data-pa-action="exit" data-pa-id="${_paEsc(s.id)}" ${!hasPos && !isRun ? "disabled" : ""}>✕ EXIT</button>
+              <button type="button" class="pa-act-btn reset" data-pa-action="reset" data-pa-id="${_paEsc(s.id)}" ${hasPos ? "disabled" : ""}>↺ RESET</button>
+            </div>
+          </article>
+        `;
+      }).join("");
+    }
+
+    const hist = data.history || [];
+    const hMeta = document.getElementById("paHistoryMeta");
+    if (hMeta) hMeta.textContent = `${hist.length} closed cycle${hist.length === 1 ? "" : "s"}`;
+    const hBody = document.getElementById("paHistoryBody");
+    if (hBody) {
+      if (!hist.length) {
+        hBody.innerHTML = `<tr><td colspan="7" class="empty-td">No closed Pure Algos cycles yet.</td></tr>`;
+      } else {
+        hBody.innerHTML = hist.map((h) => {
+          const pos = Number(h.net_usd || 0) >= 0;
+          const sgn = pos ? "+" : "";
+          return `
+            <tr>
+              <td>${_paEsc(h.closed_at || "")}</td>
+              <td>${_paEsc(h.preset_name || h.preset_id)}</td>
+              <td>${_paEsc(h.mode || "")}</td>
+              <td>${h.lots}</td>
+              <td class="mono">$${Number(h.entry_px || 0).toFixed(1)} → $${Number(h.exit_px || 0).toFixed(1)}</td>
+              <td>${_paEsc(h.reason || "")}</td>
+              <td style="text-align:right;" class="${pos ? "pa-pnl-pos" : "pa-pnl-neg"}">${sgn}$${Number(h.net_usd || 0).toFixed(2)} (${sgn}${Number(h.net_pct || 0).toFixed(1)}%)</td>
+            </tr>`;
+        }).join("");
+      }
+    }
+
+    const evts = data.events || [];
+    const eBody = document.getElementById("paEventsBody");
+    if (eBody) {
+      if (!evts.length) {
+        eBody.innerHTML = `<tr><td colspan="4" class="empty-td">All Pure Algos presets idle (PAPER default).</td></tr>`;
+      } else {
+        eBody.innerHTML = evts.map((ev) => `
+          <tr>
+            <td>${_paEsc(ev.time_str || "")}</td>
+            <td>${_paEsc((ev.preset_id || "").replace(/^weekly_/, ""))}</td>
+            <td><strong>${_paEsc(ev.event || "")}</strong></td>
+            <td>${_paEsc(ev.message || "")}</td>
+          </tr>
+        `).join("");
+      }
+    }
   }
 })();

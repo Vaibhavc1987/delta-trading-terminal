@@ -1,6 +1,7 @@
 .env
 .env.*
 options_strategy_state.json
+pure_algos_state.json
 terminal_guards.json
 *.tmp
 *.log

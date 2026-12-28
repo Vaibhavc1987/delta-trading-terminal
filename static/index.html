@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261226c" />
+  <link rel="stylesheet" href="/styles.css?v=20261228c" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -22,6 +22,7 @@
     <div class="bb-view-switch" id="viewSwitch" title="Switch Full-Screen Workspace View">
       <button class="view-btn active" data-view="futures" id="btnViewFutures" type="button">FUTURES STRATEGY</button>
       <button class="view-btn" data-view="options" id="btnViewOptions" type="button"><kbd>F4</kbd> FnO STRATEGY <span class="led led-off" id="optLed"></span></button>
+      <button class="view-btn" data-view="pure_algos" id="btnViewPureAlgos" type="button"><kbd>F8</kbd> PURE ALGOS <span class="led led-off" id="pureAlgosLed"></span></button>
       <button class="view-btn view-chart-btn" id="btnOpenQuickChart" type="button" title="Open Real-Time Chart Popup (F7)">
         <svg class="qc-hdr-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3.5 2v12" /><rect x="2" y="5.5" width="3" height="4.5" fill="currentColor" stroke="none" rx="0.5"/>
@@ -1352,6 +1353,104 @@
     </div>
   </section>
 
+  <!-- ====================================================================== -->
+  <!-- VIEW 3: F8 PURE ALGOS — BACKTEST-VALIDATED WEEKLY SYSTEM PRESETS       -->
+  <!-- ====================================================================== -->
+  <section class="pa-fullscreen-view hidden" id="pureAlgosView">
+    <div class="pa-telemetry-bar" id="paTelemetryBar">
+      <div class="pa-title-wrap">
+        <div class="pa-title-row">
+          <span class="pa-title-badge">SYSTEM PRESETS</span>
+          <h2 class="pa-title">PURE ALGOS</h2>
+        </div>
+        <span class="pa-subtitle">52-week real Delta India Weekly marks · Profitable in BOTH IS &amp; OOS · 0 Liquidations · Isolated from F4 FnO</span>
+      </div>
+      <div class="pa-tel-stats">
+        <div class="pa-stat">
+          <span class="pa-stat-lbl">BTC SPOT</span>
+          <strong class="pa-stat-val" id="paTelSpot">--</strong>
+        </div>
+        <div class="pa-stat">
+          <span class="pa-stat-lbl">1H ST+EMA200</span>
+          <strong class="pa-stat-val" id="paTelRegime">--</strong>
+        </div>
+        <div class="pa-stat">
+          <span class="pa-stat-lbl">WEEKLY EXPIRY</span>
+          <strong class="pa-stat-val" id="paTelExpiry">--</strong>
+        </div>
+        <div class="pa-stat">
+          <span class="pa-stat-lbl">WEEKLY IV / IVR</span>
+          <strong class="pa-stat-val" id="paTelIv">--</strong>
+        </div>
+        <div class="pa-stat">
+          <span class="pa-stat-lbl">PAPER / LIVE AVAIL</span>
+          <strong class="pa-stat-val" id="paTelBal">--</strong>
+        </div>
+        <button class="pa-sync-btn" id="btnPaRefresh" type="button" title="Force refresh live BTC Weekly chain & 1h regime">↻ SYNC</button>
+      </div>
+    </div>
+
+    <div class="pa-cards-grid" id="paCardsGrid">
+      <div class="pa-loading-card">Loading Pure Algos presets &amp; live Delta Weekly telemetry...</div>
+    </div>
+
+    <div class="pa-bottom-grid" id="paBottomGrid">
+      <div class="bb-panel pa-panel">
+        <div class="panel-hdr">
+          <div class="panel-hdr-left">
+            <span class="panel-title">CLOSED CYCLES LEDGER</span>
+          </div>
+          <div class="panel-hdr-right">
+            <span class="pa-meta-note" id="paHistoryMeta">0 cycles</span>
+          </div>
+        </div>
+        <div class="pa-table-scroll">
+          <table class="bb-table">
+            <thead>
+              <tr>
+                <th style="width:98px;">TIME (IST)</th>
+                <th>PRESET</th>
+                <th style="width:52px;">MODE</th>
+                <th style="width:46px;">LOTS</th>
+                <th style="width:110px;">ENTRY / EXIT</th>
+                <th style="width:92px;">REASON</th>
+                <th style="width:112px; text-align:right;">NET PnL</th>
+              </tr>
+            </thead>
+            <tbody id="paHistoryBody">
+              <tr><td colspan="7" class="empty-td">No closed Pure Algos cycles yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="bb-panel pa-panel">
+        <div class="panel-hdr">
+          <div class="panel-hdr-left">
+            <span class="panel-title">SYSTEM EVENT LOG</span>
+          </div>
+          <div class="panel-hdr-right">
+            <span class="pa-meta-note" id="paUpdatedMeta">Synced --</span>
+          </div>
+        </div>
+        <div class="pa-table-scroll">
+          <table class="bb-table">
+            <thead>
+              <tr>
+                <th style="width:98px;">TIME (IST)</th>
+                <th style="width:105px;">PRESET</th>
+                <th style="width:84px;">EVENT</th>
+                <th>DETAILS</th>
+              </tr>
+            </thead>
+            <tbody id="paEventsBody">
+              <tr><td colspan="4" class="empty-td">All Pure Algos presets idle (PAPER default).</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- MODAL: F1 SCANNER PARAMETERS -->
   <div class="bb-modal-backdrop hidden" id="modalParams">
     <div class="bb-modal">
@@ -2504,6 +2603,6 @@
   </div>
 
   <script src="/chart.js?v=20261226c"></script>
-  <script src="/app.js?v=20261226c"></script>
+  <script src="/app.js?v=20261228a"></script>
 </body>
 </html>

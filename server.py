@@ -35,6 +35,7 @@ from delta_client import (
 from breakout_engine import BreakoutConfig, RangeBreakoutScanner
 from mcp_bridge import DEFAULT_REMOTE_MCP_URL, DeltaMCPBridge
 from options_strategy import OptionsSpreadStrategyManager
+from pure_algos import PureAlgosManager
 from sfc_engine import Sfc3BaseScanner, SfcConfig
 from supertrend_engine import SupertrendConfig, SupertrendScanner
 from avwap_engine import AvwapConfig, AvwapReclaimScanner
@@ -148,6 +149,7 @@ class AppState:
         self.algo_last_summary: str = "IDLE"
         self._algo_thread_started: bool = False
         self._options_thread_started: bool = False
+        self._pure_algos_thread_started: bool = False
         self._last_live_avail_balance: Optional[float] = None
         self._guards_lock = threading.RLock()
         self._guards_file: str = str(BASE_DIR / "terminal_guards.json")
@@ -163,6 +165,17 @@ class AppState:
             set_leverage_fn=self._opt_set_leverage,
             check_cross_lock_fn=self._opt_check_cross_lock,
             state_file=str(BASE_DIR / "options_strategy_state.json"),
+        )
+        self.pure_algos = PureAlgosManager(
+            get_quote_fn=self._opt_get_quote,
+            get_available_balance_fn=self._opt_get_available_balance,
+            place_market_order_fn=self._pa_place_market_order,
+            get_spot_price_fn=self._opt_get_spot_price,
+            set_leverage_fn=self._opt_set_leverage,
+            get_weekly_chain_fn=self._pa_get_weekly_chain,
+            get_btc_1h_candles_fn=self._pa_get_btc_1h_candles,
+            check_cross_lock_fn=self._pa_check_cross_lock,
+            state_file=str(BASE_DIR / "pure_algos_state.json"),
         )
         self.algo_config: Dict[str, Any] = {
             "enabled": False,
@@ -1151,6 +1164,102 @@ class AppState:
             except Exception:
                 pass
 
+    def start_pure_algos_monitor(self) -> None:
+        with self.algo_lock:
+            if self._pure_algos_thread_started:
+                return
+            self._pure_algos_thread_started = True
+        t = threading.Thread(target=self._pure_algos_monitor_loop, name="PureAlgosMonitorThread", daemon=True)
+        t.start()
+
+    def _pure_algos_monitor_loop(self) -> None:
+        while True:
+            time.sleep(2.0)
+            try:
+                self.pure_algos.tick()
+            except Exception:
+                pass
+
+    def _pa_get_weekly_chain(self, underlying: str = "BTC") -> Optional[Dict[str, Any]]:
+        """Fetch the active Friday Weekly BTC option chain (prefers 2..8.5d DTE, else nearest weekly)."""
+        u = (underlying or "BTC").strip().upper()
+        base_chain = self.delta.get_option_chain(underlying=u, expiry_bucket="weekly", force_refresh=False)
+        if not base_chain or not base_chain.get("success"):
+            return base_chain
+        expiries = base_chain.get("expiries") or []
+        chosen = None
+        for e in expiries:
+            dte_h = float(e.get("dte_hours") or 0.0)
+            if 12.0 <= dte_h <= 204.0 and ("weekly" in (e.get("buckets") or []) or e.get("bucket") == "weekly"):
+                chosen = e
+                break
+        if chosen is None:
+            for e in expiries:
+                dte_h = float(e.get("dte_hours") or 0.0)
+                if 12.0 <= dte_h <= 204.0:
+                    chosen = e
+                    break
+        if chosen and chosen.get("settlement_time") != ((base_chain.get("selected_expiry") or {}).get("settlement_time")):
+            return self.delta.get_option_chain(
+                underlying=u,
+                settlement_time=str(chosen["settlement_time"]),
+                force_refresh=False,
+            )
+        return base_chain
+
+    def _pa_get_btc_1h_candles(self) -> List[Dict[str, Any]]:
+        candles, err = self.delta.get_candles("BTCUSD", resolution="1h", limit=260)
+        if err or not candles:
+            return []
+        return candles
+
+    def _pa_check_cross_lock(self, symbols: List[str], mode: str) -> Optional[Dict[str, Any]]:
+        if (mode or "paper").strip().lower() != "live":
+            return None
+        res = self.check_cross_lock_conflict("f4", symbols, mode, include_open_positions=True)
+        return res if res.get("blocked") else None
+
+    def _pa_place_market_order(
+        self,
+        mode: str,
+        symbol: str,
+        side: str,
+        lots: int,
+        reduce_only: bool = False,
+    ) -> Dict[str, Any]:
+        """Dedicated Pure Algos market-order wrapper (never touches F4 options_strategy.config)."""
+        m = (mode or "paper").strip().lower()
+        sym = symbol.strip().upper()
+        meta = self.delta.get_product_meta(sym)
+        cv = float(meta.get("contract_value") or (0.001 if "-BTC-" in sym else 0.01))
+        tk = self._opt_get_quote(sym) or {}
+        if side == "buy":
+            ref_px = float(tk.get("best_ask") or tk.get("mark_price") or tk.get("close") or 0.0)
+        else:
+            ref_px = float(tk.get("best_bid") or tk.get("mark_price") or tk.get("close") or 0.0)
+        payload: Dict[str, Any] = {
+            "symbol": sym,
+            "side": side,
+            "order_type": "market_order",
+            "size": int(lots),
+            "contract_value": cv,
+            "reduce_only": bool(reduce_only),
+            "pattern_ref": "PURE_ALGOS_EXIT" if reduce_only else "PURE_ALGOS_ENTRY",
+        }
+        if m == "paper":
+            if ref_px <= 0.0:
+                return {"success": False, "error": f"No live mark price for {sym}"}
+            return self.paper.place_order(payload, ref_px)
+        if not self.delta.has_credentials:
+            return {
+                "success": False,
+                "error": {
+                    "code": "MISSING_CREDENTIALS",
+                    "message": "Delta India Prod API keys required for LIVE Pure Algos.",
+                },
+            }
+        return self.delta.place_order(payload)
+
     def _opt_get_quote(self, symbol: str) -> Optional[Dict[str, Any]]:
         tk = self.delta.get_ticker(symbol)
         if tk and (tk.get("mark_price") or tk.get("close")):
@@ -1772,6 +1881,11 @@ class TerminalHandler(BaseHTTPRequestHandler):
             self._send_json(snap)
             return
 
+        if path == "/api/pure-algos/status":
+            force_flag = (qs.get("refresh") or ["0"])[0].strip().lower() in ("1", "true", "yes")
+            self._send_json(STATE.pure_algos.snapshot(force_refresh=force_flag))
+            return
+
         # Serve static frontend files
         self._serve_static(path)
 
@@ -1916,6 +2030,62 @@ class TerminalHandler(BaseHTTPRequestHandler):
             res["available_balance"] = STATE._opt_display_balance(mode)
             res["cross_strategy_lock"] = STATE.get_cross_strategy_lock()
             self._send_json(res)
+            return
+
+        if path == "/api/pure-algos/preset/config":
+            res = STATE.pure_algos.update_preset_config(
+                preset_id=str(body.get("preset_id") or ""),
+                mode=body.get("mode"),
+                leverage=body.get("leverage"),
+                alloc_pct=body.get("alloc_pct"),
+            )
+            snap = STATE.pure_algos.snapshot(force_refresh=False)
+            snap["action_result"] = res
+            self._send_json(snap, 200 if res.get("success") else 400)
+            return
+
+        if path == "/api/pure-algos/preset/start":
+            req_mode = str(body.get("mode") or "").strip().lower() or None
+            pid = str(body.get("preset_id") or "")
+            eff_mode = req_mode
+            if eff_mode is None:
+                cur_snap = STATE.pure_algos.snapshot(force_refresh=False)
+                match = next((p for p in cur_snap["presets"] if p["spec"]["id"] == pid), None)
+                eff_mode = (match["config"]["mode"] if match else "paper")
+            if eff_mode == "live" and not STATE.delta.has_credentials:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Add Delta Exchange India Prod API keys in F6 KEYS before starting a LIVE Pure Algo.",
+                    },
+                    401,
+                )
+                return
+            res = STATE.pure_algos.start_preset(pid, mode=req_mode)
+            snap = STATE.pure_algos.snapshot(force_refresh=False)
+            snap["action_result"] = res
+            self._send_json(snap, 200 if res.get("success") else 400)
+            return
+
+        if path == "/api/pure-algos/preset/stop":
+            res = STATE.pure_algos.stop_preset(str(body.get("preset_id") or ""))
+            snap = STATE.pure_algos.snapshot(force_refresh=False)
+            snap["action_result"] = res
+            self._send_json(snap, 200 if res.get("success") else 400)
+            return
+
+        if path == "/api/pure-algos/preset/exit":
+            res = STATE.pure_algos.force_exit_preset(str(body.get("preset_id") or ""))
+            snap = STATE.pure_algos.snapshot(force_refresh=False)
+            snap["action_result"] = res
+            self._send_json(snap, 200 if res.get("success") else 400)
+            return
+
+        if path == "/api/pure-algos/preset/reset":
+            res = STATE.pure_algos.reset_preset(str(body.get("preset_id") or ""))
+            snap = STATE.pure_algos.snapshot(force_refresh=False)
+            snap["action_result"] = res
+            self._send_json(snap, 200 if res.get("success") else 400)
             return
 
         if path == "/api/orders/cancel":
@@ -2388,6 +2558,7 @@ def main() -> None:
             pass
     STATE.start_algo_monitor()
     STATE.start_options_monitor()
+    STATE.start_pure_algos_monitor()
     print(f"DELTA TRADING TERMINAL listening on http://{args.host}:{args.port} (Delta Exchange India Production)")
     try:
         httpd.serve_forever()
