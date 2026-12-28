@@ -10522,19 +10522,202 @@
     autoRefresh: true,
     poller: null,
     bound: false,
+    inFlight: false,
+    lastExpirySig: "",
+    lastHeaderMode: "",
+    needsCenterScroll: true,
+    openInfoKey: "",
     data: null,
     selected: null, // { side: "call"|"put", strike: number }
   };
 
+  const OC_INFO_DOCS = {
+    spot_basis: {
+      title: "SPOT / BASIS / FUNDING",
+      body: "Spot is the underlying index price used to settle options. Basis = Perpetual mark minus Spot; positive means futures trade at a premium (bullish demand). Funding is paid every 8h (+ means longs pay shorts).",
+      live: (d) => {
+        const s = d?.summary || {};
+        return s.spot_price > 0
+          ? `Live: Basis ${s.basis_usd >= 0 ? "+" : ""}$${Number(s.basis_usd || 0).toFixed(1)} (${Number(s.basis_pct || 0).toFixed(2)}%) · ${s.basis_pct > 0.05 ? "Mild bullish futures premium" : s.basis_pct < -0.05 ? "Discount/bearish futures skew" : "Flat / neutral carry"}`
+          : "";
+      },
+    },
+    straddle_move: {
+      title: "ATM STRADDLE & 1σ IMPLIED MOVE",
+      body: "Sum of the ATM Call + ATM Put mark price. Represents the market's expected ± move (roughly 1 standard deviation / ~68% probability range) until this expiry. Sellers profit if spot stays inside this band; buyers need a breakout past it.",
+      live: (d) => {
+        const s = d?.summary || {};
+        return s.straddle_mark > 0
+          ? `Live: Expected range $${Number(s.expected_low).toLocaleString()} – $${Number(s.expected_high).toLocaleString()} (±${Number(s.implied_move_pct).toFixed(2)}%).`
+          : "";
+      },
+    },
+    atm_iv_term: {
+      title: "ATM IV & TERM STRUCTURE",
+      body: "ATM Implied Volatility measures how expensive options are right now. CONTANGO (far expiry IV > near IV) is normal calm markets; BACKWARDATION (near IV > far IV) signals panic, event risk, or a sharp move underway.",
+      live: (d) => {
+        const s = d?.summary || {};
+        if (!s.term_structure_state) return "";
+        const hint = s.term_structure_state.includes("BACKWARD")
+          ? "Front-end is rich — cautious buying 0DTE, consider calendars."
+          : s.term_structure_state.includes("CONTANGO")
+          ? "Normal slope — theta selling favors 2–7 DTE Weekly."
+          : "Flat curve — neutral event expectation.";
+        return `Live: ${s.atm_iv_pct != null ? s.atm_iv_pct + "% ATM IV · " : ""}${hint}`;
+      },
+    },
+    pcr: {
+      title: "PUT-CALL RATIO (OI / VOL)",
+      body: "Put Open Interest divided by Call Open Interest (and 24h Volume). High PCR (>1.2) means heavy put positioning/hedging (often contrarian support); low PCR (<0.7) means heavy call positioning (potential overhead supply).",
+      live: (d) => {
+        const s = d?.summary || {};
+        if (s.pcr_oi == null) return "";
+        const read = s.pcr_oi >= 1.2 ? "Put-heavy (hedged / potential floor)" : s.pcr_oi <= 0.7 ? "Call-heavy (upside crowding / caution)" : "Balanced positioning";
+        return `Live: PCR OI ${Number(s.pcr_oi).toFixed(2)} · ${read}.`;
+      },
+    },
+    max_pain: {
+      title: "MAX PAIN STRIKE",
+      body: "The expiry price where option buyers collectively receive the smallest payout (and sellers keep the most premium). Price sometimes gravitates near Max Pain during quiet expiry pinning — stronger when dealer Net GEX is positive.",
+      live: (d) => {
+        const s = d?.summary || {};
+        return s.max_pain_strike
+          ? `Live: $${Number(s.max_pain_strike).toLocaleString()} (${s.max_pain_dist_pct >= 0 ? "+" : ""}${Number(s.max_pain_dist_pct).toFixed(2)}% from spot).`
+          : "";
+      },
+    },
+    oi_walls: {
+      title: "CALL & PUT OI WALLS",
+      body: "Call Wall (CW) is the strike with the largest Call OI — often acts as resistance / seller defense. Put Wall (PW) holds the largest Put OI — often acts as support / bounce zone.",
+      live: (d) => {
+        const s = d?.summary || {};
+        if (!s.call_wall && !s.put_wall) return "";
+        return `Live: Range framed between PW $${s.put_wall ? Number(s.put_wall.strike).toLocaleString() : "--"} and CW $${s.call_wall ? Number(s.call_wall.strike).toLocaleString() : "--"}.`;
+      },
+    },
+    skew_fly: {
+      title: "25Δ SKEW (RR) & BUTTERFLY",
+      body: "Risk Reversal (RR) = 25Δ Put IV minus 25Δ Call IV. Positive RR means downside crash protection is more expensive than upside calls (fear/hedging). Butterfly measures how rich the wings are compared to ATM.",
+      live: (d) => {
+        const s = d?.summary || {};
+        if (s.skew_25d_rr == null) return "";
+        const read = s.skew_25d_rr > 2 ? "Strong downside put bid (fear)" : s.skew_25d_rr < -2 ? "Call skew (upside FOMO)" : "Balanced skew";
+        return `Live: RR ${s.skew_25d_rr >= 0 ? "+" : ""}${s.skew_25d_rr}% · ${read}.`;
+      },
+    },
+    net_gex: {
+      title: "NET DEALER GEX (1% MOVE)",
+      body: "Estimated USD dealer Gamma Exposure per 1% underlying move. Positive (LONG GAMMA) = dealers hedge by selling rallies & buying dips (pinning/range-bound). Negative (SHORT GAMMA) = hedges amplify moves (trend/volatility breakout).",
+      live: (d) => {
+        const s = d?.summary || {};
+        return s.gamma_regime ? `Live: ${_ocFmtCompact(s.net_gex_usd)} · ${s.gamma_regime}.` : "";
+      },
+    },
+    chart_oi: {
+      title: "OI PROFILE BY STRIKE",
+      body: "Compares Call OI (red bars) vs Put OI (green bars) around ATM. Tall red bars highlight overhead supply; tall green bars highlight support; the dashed amber line marks Max Pain.",
+      live: () => "Tip: Look for thick Call & Put walls bracketing spot when trading short strangles.",
+    },
+    chart_smile: {
+      title: "IV SMILE & SKEW CURVE",
+      body: "Plots Call IV (cyan) and Put IV (amber) across strikes. Steep left side = expensive downside puts (crash protection). Steep right side = expensive upside calls. U-shape = elevated tail-move pricing.",
+      live: () => "Tip: Selling the steeper, overpriced wing collects extra IV edge.",
+    },
+    chart_term: {
+      title: "IV TERM STRUCTURE",
+      body: "ATM Implied Volatility plotted from the nearest expiry (0 DTE) out to Monthly. Upward slope = Contango (normal); downward slope = Backwardation (stress / short-term event priced in).",
+      live: (d) => `Live curve: ${(d?.summary || {}).term_structure_state || "FLAT"} across ${(d?.charts?.term_structure || []).length} live expiries.`,
+    },
+    col_oi: { title: "OPEN INTEREST (OI)", body: "Total active open contracts in BTC (bar width = relative size vs largest strike on that side). Higher OI = stronger market interest and tighter liquidity.", live: () => "Watch extreme OI strikes for support/resistance (PW/CW tags)." },
+    col_oi_chg_6h: { title: "6H OI CHANGE (ΔOI 6h)", body: "Dollar change in Open Interest over the past 6 hours. Positive green = fresh positions opening; negative red = traders closing/unwinding.", live: () => "Fresh Call/Put buildup right at a strike confirms conviction." },
+    col_vol: { title: "24H VOLUME", body: "Contracts traded over the last 24 hours in BTC. Volume > OI signals active intraday turnover; low volume means thinner fills.", live: () => "Prefer liquid high-volume strikes for market orders." },
+    col_iv: { title: "MARK IMPLIED VOLATILITY (IV%)", body: "Annualized volatility implied by this option's mark price. Higher IV = richer premium (favors sellers); lower IV = cheaper premium (favors buyers).", live: () => "Compare against nearby strikes and expiries to spot mispriced wings." },
+    col_delta: { title: "DELTA (Δ)", body: "Price change per $1 move in BTC (0 to +1 for Calls, -1 to 0 for Puts). Also approximates probability of expiring In-The-Money (|Δ| ≈ P(ITM)).", live: () => "0.50Δ = ATM · 0.25Δ = standard strangle leg · 0.15Δ = deep OTM." },
+    col_gamma: { title: "GAMMA (Γ)", body: "How fast Delta accelerates per $1 move in BTC. Peaks sharply at ATM near expiry (0 DTE gamma risk = small BTC moves cause huge PnL swings).", live: () => "Keep short legs away from peak ATM gamma on expiry day." },
+    col_theta: { title: "THETA (Θ / DAY)", body: "Estimated daily time decay in USD per 1 BTC notional (always negative for buyers, positive for sellers). Accelerates fastest in the final days before expiry.", live: () => "Theta pays sellers — best collected when IV ≥ realized volatility." },
+    col_vega: { title: "VEGA (ν)", body: "Option price sensitivity to a +1% jump in Implied Volatility. Longer expiries have higher Vega; 0 DTE has very low Vega.", live: () => "High Vega means IV crush can hurt buyers even if spot moves sideways." },
+    col_rho: { title: "RHO (ρ)", body: "Sensitivity to a +1% change in interest rates. Minor effect for short-dated crypto options compared to Delta/Theta/Vega.", live: () => "Mostly relevant for long-dated Monthly/Quarterly contracts." },
+    col_pitm: { title: "P(ITM) — PROBABILITY ITM", body: "Risk-neutral probability ≈ |Δ| × 100% that this strike finishes In-The-Money at expiry. Selling a 20% P(ITM) option implies ~80% theoretical chance it expires worthless.", live: () => "Balance P(ITM) against credit received & stop-loss distance." },
+    col_bid: { title: "BEST BID", body: "Highest price buyers will pay right now. Market SELL orders fill at BID.", live: () => "Click any cell to inspect exact Bid × Ask book depth below." },
+    col_ask: { title: "BEST ASK", body: "Lowest price sellers will accept right now. Market BUY orders fill at ASK.", live: () => "Avoid wide Ask−Bid gaps when entering market orders." },
+    col_spd: { title: "BID-ASK SPREAD %", body: "(Ask − Bid) / Mid × 100%. Measures hidden execution friction. Red (>5%) means wide spread — limit orders strongly preferred over market orders.", live: () => "Tight spreads (<2%) give the cleanest entry & exit fills." },
+    col_mark: { title: "MARK PRICE", body: "Exchange fair value used for PnL, margin, and liquidation checks (resistant to single illiquid prints). Includes Intrinsic + Extrinsic value.", live: () => "Click any cell to see exact Intrinsic / Extrinsic split." },
+    col_strike: { title: "STRIKE PRICE & TAGS", body: "Contract exercise price. Badges mark key levels: MP = Max Pain, CW = Call OI Wall (resistance), PW = Put OI Wall (support).", live: () => "Amber outline marks the ATM strike closest to live Spot." },
+  };
+
+  function showOcInfoPopover(key, anchorEl) {
+    const doc = OC_INFO_DOCS[key];
+    const pop = document.getElementById("ocInfoPopover");
+    if (!doc || !pop || !anchorEl) return;
+    _ocState.openInfoKey = key;
+    document.querySelectorAll(".oc-info-btn.active").forEach((b) => b.classList.remove("active"));
+    anchorEl.classList.add("active");
+
+    document.getElementById("ocInfoPopTitle").textContent = doc.title;
+    document.getElementById("ocInfoPopBody").textContent = doc.body;
+    const liveEl = document.getElementById("ocInfoPopLive");
+    liveEl.textContent = doc.live ? (doc.live(_ocState.data) || "") : "";
+
+    pop.classList.remove("hidden");
+    const rect = anchorEl.getBoundingClientRect();
+    const popW = pop.offsetWidth || 300;
+    const popH = pop.offsetHeight || 130;
+    let left = rect.left + rect.width / 2 - popW / 2;
+    let top = rect.bottom + 8;
+    if (left + popW > window.innerWidth - 12) left = window.innerWidth - popW - 12;
+    if (left < 12) left = 12;
+    if (top + popH > window.innerHeight - 12) top = rect.top - popH - 8;
+    if (top < 12) top = 12;
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function hideOcInfoPopover() {
+    _ocState.openInfoKey = "";
+    document.getElementById("ocInfoPopover")?.classList.add("hidden");
+    document.querySelectorAll(".oc-info-btn.active").forEach((b) => b.classList.remove("active"));
+  }
+
+  function refreshOpenOcInfoLive() {
+    if (!_ocState.openInfoKey) return;
+    const doc = OC_INFO_DOCS[_ocState.openInfoKey];
+    const liveEl = document.getElementById("ocInfoPopLive");
+    if (doc && liveEl) {
+      liveEl.textContent = doc.live ? (doc.live(_ocState.data) || "") : "";
+    }
+  }
+
   function activateChainView() {
     if (!_ocState.bound) {
       _ocState.bound = true;
+      document.getElementById("chainView")?.addEventListener("click", (e) => {
+        const infoBtn = e.target.closest("button.oc-info-btn[data-oc-info]");
+        if (infoBtn) {
+          e.stopPropagation();
+          e.preventDefault();
+          const key = infoBtn.dataset.ocInfo;
+          if (_ocState.openInfoKey === key) hideOcInfoPopover();
+          else showOcInfoPopover(key, infoBtn);
+          return;
+        }
+        if (!e.target.closest("#ocInfoPopover")) {
+          hideOcInfoPopover();
+        }
+      });
+      document.getElementById("btnOcInfoClose")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        hideOcInfoPopover();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && _ocState.openInfoKey) hideOcInfoPopover();
+      });
       document.getElementById("ocUnderlyingGroup")?.addEventListener("click", (e) => {
         const b = e.target.closest("[data-oc-u]");
         if (!b) return;
         _ocState.underlying = b.dataset.ocU;
         _ocState.settlementTime = "";
         _ocState.selected = null;
+        _ocState.needsCenterScroll = true;
         document.querySelectorAll("[data-oc-u]").forEach((x) => x.classList.toggle("active", x === b));
         loadChainDashboard(true);
       });
@@ -10544,16 +10727,19 @@
         _ocState.expiryBucket = b.dataset.ocB;
         _ocState.settlementTime = "";
         _ocState.selected = null;
+        _ocState.needsCenterScroll = true;
         document.querySelectorAll("[data-oc-b]").forEach((x) => x.classList.toggle("active", x === b));
         loadChainDashboard(false);
       });
       document.getElementById("ocExpirySelect")?.addEventListener("change", (e) => {
         _ocState.settlementTime = e.target.value;
         _ocState.selected = null;
+        _ocState.needsCenterScroll = true;
         loadChainDashboard(false);
       });
       document.getElementById("ocStrikeWindow")?.addEventListener("change", (e) => {
         _ocState.strikeWindow = e.target.value;
+        _ocState.needsCenterScroll = true;
         if (_ocState.data) renderChainTable(_ocState.data);
       });
       document.getElementById("ocColModeGroup")?.addEventListener("click", (e) => {
@@ -10574,12 +10760,13 @@
       document.getElementById("btnOcAutoRefresh")?.addEventListener("click", (e) => {
         _ocState.autoRefresh = !_ocState.autoRefresh;
         e.currentTarget.classList.toggle("active", _ocState.autoRefresh);
-        e.currentTarget.textContent = _ocState.autoRefresh ? "AUTO 10s" : "AUTO OFF";
+        e.currentTarget.textContent = _ocState.autoRefresh ? "AUTO 1s" : "AUTO OFF";
       });
       document.getElementById("btnOcRefresh")?.addEventListener("click", () => {
         loadChainDashboard(true);
       });
       document.getElementById("ocChainBody")?.addEventListener("click", (e) => {
+        if (e.target.closest(".oc-info-btn")) return;
         const td = e.target.closest("td[data-oc-strike]");
         if (!td) return;
         const k = Number(td.dataset.ocStrike);
@@ -10597,8 +10784,10 @@
         if (state.activeView === "chain" && _ocState.showCharts && _ocState.data) {
           drawOcAllCharts(_ocState.data);
         }
+        hideOcInfoPopover();
       });
     }
+    _ocState.needsCenterScroll = true;
     loadChainDashboard(false);
     startChainPoller();
   }
@@ -10609,7 +10798,7 @@
       if (state.activeView === "chain" && _ocState.autoRefresh) {
         loadChainDashboard(false);
       }
-    }, 10000);
+    }, 1000);
   }
 
   function stopChainPoller() {
@@ -10620,6 +10809,8 @@
   }
 
   async function loadChainDashboard(force = false) {
+    if (_ocState.inFlight && !force) return;
+    _ocState.inFlight = true;
     const qs = new URLSearchParams({
       underlying: _ocState.underlying,
       force: force ? "1" : "0",
@@ -10636,6 +10827,8 @@
       renderChainDashboard(data);
     } catch (_err) {
       /* ignore transient */
+    } finally {
+      _ocState.inFlight = false;
     }
   }
 
@@ -10652,8 +10845,12 @@
     const s = data.summary || {};
     const expSel = document.getElementById("ocExpirySelect");
     const selSt = (data.selected_expiry || {}).settlement_time || "";
-    if (expSel) {
-      expSel.innerHTML = (data.expiries || []).map((e) =>
+    const expList = data.expiries || [];
+    const expSig = `${selSt}|${expList.map((e) => `${e.settlement_time}:${e.label}`).join(",")}`;
+    // Only rebuild <select> when list/selection actually changed so 1s ticks never close an open menu
+    if (expSel && expSig !== _ocState.lastExpirySig && document.activeElement !== expSel) {
+      _ocState.lastExpirySig = expSig;
+      expSel.innerHTML = expList.map((e) =>
         `<option value="${_paEsc(e.settlement_time)}"${e.settlement_time === selSt ? " selected" : ""}>${_paEsc(e.label)}</option>`
       ).join("");
     }
@@ -10663,7 +10860,8 @@
       const b = btn.dataset.ocB;
       btn.classList.toggle("active", b === selB);
       const cnt = bc[b];
-      btn.innerHTML = `${b.toUpperCase()}${cnt ? `<span class="oc-b-cnt">(${cnt})</span>` : ""}`;
+      const html = `${b.toUpperCase()}${cnt ? `<span class="oc-b-cnt">(${cnt})</span>` : ""}`;
+      if (btn.innerHTML !== html) btn.innerHTML = html;
     });
 
     const upd = document.getElementById("ocUpdatedLbl");
@@ -10671,8 +10869,8 @@
 
     document.getElementById("ocKpiSpot").textContent = s.spot_price > 0 ? `$${Number(s.spot_price).toLocaleString("en-US", { maximumFractionDigits: 1 })}` : "--";
     const basisSign = s.basis_usd >= 0 ? "+" : "";
-    const fundTxt = s.funding_rate_pct != null ? ` · Fund ${s.funding_rate_pct >= 0 ? "+" : ""}${Number(s.funding_rate_pct).toFixed(4)}%` : "";
-    document.getElementById("ocKpiBasis").textContent = `Basis ${basisSign}$${Number(s.basis_usd || 0).toFixed(1)} (${basisSign}${Number(s.basis_pct || 0).toFixed(2)}%)${fundTxt}`;
+    const fundTxt = s.funding_rate_pct != null ? ` · F:${s.funding_rate_pct >= 0 ? "+" : ""}${Number(s.funding_rate_pct).toFixed(3)}%` : "";
+    document.getElementById("ocKpiBasis").textContent = `B:${basisSign}$${Number(s.basis_usd || 0).toFixed(1)}${fundTxt}`;
 
     document.getElementById("ocKpiStraddle").textContent = s.straddle_mark > 0 ? `$${Number(s.straddle_mark).toFixed(1)} (±${Number(s.implied_move_pct).toFixed(2)}%)` : "--";
     document.getElementById("ocKpiExpRange").textContent = s.expected_high > 0 ? `$${Number(s.expected_low).toLocaleString()} – $${Number(s.expected_high).toLocaleString()}` : "--";
@@ -10707,6 +10905,7 @@
 
     renderChainTable(data);
     renderOcInspector(data);
+    refreshOpenOcInfoLive();
     if (_ocState.showCharts) {
       requestAnimationFrame(() => drawOcAllCharts(data));
     }
@@ -10716,36 +10915,57 @@
     const mode = _ocState.colMode;
     const colsByMode = {
       full: [
-        { k: "oi", lbl: "OI" }, { k: "oi_chg_6h", lbl: "ΔOI 6h" }, { k: "vol", lbl: "VOL" },
-        { k: "iv", lbl: "IV%" }, { k: "delta", lbl: "Δ" }, { k: "gamma", lbl: "Γ" },
-        { k: "theta", lbl: "Θ" }, { k: "vega", lbl: "ν" }, { k: "bid", lbl: "BID" },
-        { k: "ask", lbl: "ASK" }, { k: "spd", lbl: "SPD%" }, { k: "mark", lbl: "MARK" },
+        { k: "oi", lbl: "OI", ik: "col_oi", tt: "Open Interest (BTC) & relative strike bar" },
+        { k: "oi_chg_6h", lbl: "ΔOI 6h", ik: "col_oi_chg_6h", tt: "6-hour Open Interest USD change" },
+        { k: "vol", lbl: "VOL", ik: "col_vol", tt: "24-hour trading volume (BTC)" },
+        { k: "iv", lbl: "IV%", ik: "col_iv", tt: "Mark Implied Volatility (annualized %)" },
+        { k: "delta", lbl: "Δ", ik: "col_delta", tt: "Delta — $ change per $1 spot move (~P(ITM))" },
+        { k: "gamma", lbl: "Γ", ik: "col_gamma", tt: "Gamma — Delta acceleration per $1 spot move" },
+        { k: "theta", lbl: "Θ", ik: "col_theta", tt: "Theta — daily time decay (USD/day per 1 BTC)" },
+        { k: "vega", lbl: "ν", ik: "col_vega", tt: "Vega — price change per +1% IV jump" },
+        { k: "bid", lbl: "BID", ik: "col_bid", tt: "Best Bid price (market SELL fills here)" },
+        { k: "ask", lbl: "ASK", ik: "col_ask", tt: "Best Ask price (market BUY fills here)" },
+        { k: "spd", lbl: "SPD%", ik: "col_spd", tt: "Bid-Ask spread as % of mid price" },
+        { k: "mark", lbl: "MARK", ik: "col_mark", tt: "Exchange fair mark price (PnL & margin)" },
       ],
       exec: [
-        { k: "oi", lbl: "OI" }, { k: "vol", lbl: "VOL" }, { k: "iv", lbl: "IV%" },
-        { k: "delta", lbl: "Δ" }, { k: "bid", lbl: "BID" }, { k: "ask", lbl: "ASK" },
-        { k: "spd", lbl: "SPD%" }, { k: "mark", lbl: "MARK" },
+        { k: "oi", lbl: "OI", ik: "col_oi", tt: "Open Interest (BTC) & relative strike bar" },
+        { k: "vol", lbl: "VOL", ik: "col_vol", tt: "24-hour trading volume (BTC)" },
+        { k: "iv", lbl: "IV%", ik: "col_iv", tt: "Mark Implied Volatility (annualized %)" },
+        { k: "delta", lbl: "Δ", ik: "col_delta", tt: "Delta — $ change per $1 spot move" },
+        { k: "bid", lbl: "BID", ik: "col_bid", tt: "Best Bid price (market SELL)" },
+        { k: "ask", lbl: "ASK", ik: "col_ask", tt: "Best Ask price (market BUY)" },
+        { k: "spd", lbl: "SPD%", ik: "col_spd", tt: "Bid-Ask spread % of mid" },
+        { k: "mark", lbl: "MARK", ik: "col_mark", tt: "Exchange fair mark price" },
       ],
       greeks: [
-        { k: "iv", lbl: "IV%" }, { k: "delta", lbl: "Δ" }, { k: "gamma", lbl: "Γ" },
-        { k: "theta", lbl: "Θ" }, { k: "vega", lbl: "ν" }, { k: "rho", lbl: "ρ" },
-        { k: "pitm", lbl: "P(ITM)" }, { k: "mark", lbl: "MARK" },
+        { k: "iv", lbl: "IV%", ik: "col_iv", tt: "Mark Implied Volatility (%)" },
+        { k: "delta", lbl: "Δ", ik: "col_delta", tt: "Delta — $ change per $1 spot move" },
+        { k: "gamma", lbl: "Γ", ik: "col_gamma", tt: "Gamma — Delta acceleration" },
+        { k: "theta", lbl: "Θ", ik: "col_theta", tt: "Theta — daily time decay" },
+        { k: "vega", lbl: "ν", ik: "col_vega", tt: "Vega — +1% IV sensitivity" },
+        { k: "rho", lbl: "ρ", ik: "col_rho", tt: "Rho — +1% rate sensitivity" },
+        { k: "pitm", lbl: "P(ITM)", ik: "col_pitm", tt: "Approx. probability of expiring ITM (|Δ|%)" },
+        { k: "mark", lbl: "MARK", ik: "col_mark", tt: "Exchange fair mark price" },
       ],
     };
     const cCols = colsByMode[mode] || colsByMode.full;
     const pCols = [...cCols].reverse();
 
+    // Only rebuild thead when colMode changes so open `i` popovers & hover states never flicker on 1s ticks
     const head = document.getElementById("ocChainHead");
-    if (head) {
+    if (head && _ocState.lastHeaderMode !== mode) {
+      _ocState.lastHeaderMode = mode;
+      const thHtml = (c) => `<th title="${_paEsc(c.tt)}"><span class="oc-th-inner"><span>${c.lbl}</span><button type="button" class="oc-info-btn" data-oc-info="${c.ik}" title="Info: ${c.lbl}">i</button></span></th>`;
       head.innerHTML = `
         <tr>
-          <th class="oc-hdr-call" colspan="${cCols.length}">CALLS (CE)</th>
-          <th class="oc-hdr-strike" rowspan="2">STRIKE</th>
-          <th class="oc-hdr-put" colspan="${pCols.length}">PUTS (PE)</th>
+          <th class="oc-hdr-call" colspan="${cCols.length}" title="Call Options (CE) — profit when underlying rises">CALLS (CE)</th>
+          <th class="oc-hdr-strike" rowspan="2" title="Exercise strike price (MP=Max Pain, CW=Call Wall, PW=Put Wall)"><span class="oc-th-inner"><span>STRIKE</span><button type="button" class="oc-info-btn" data-oc-info="col_strike" title="Info: STRIKE">i</button></span></th>
+          <th class="oc-hdr-put" colspan="${pCols.length}" title="Put Options (PE) — profit when underlying falls">PUTS (PE)</th>
         </tr>
         <tr>
-          ${cCols.map((c) => `<th>${c.lbl}</th>`).join("")}
-          ${pCols.map((c) => `<th>${c.lbl}</th>`).join("")}
+          ${cCols.map(thHtml).join("")}
+          ${pCols.map(thHtml).join("")}
         </tr>`;
     }
 
@@ -10758,11 +10978,30 @@
       rows = allRows.slice(Math.max(0, atmIdx - span), Math.min(allRows.length, atmIdx + span + 1));
     }
 
+    const cellTitle = (leg, key, side) => {
+      if (!leg) return `No ${side.toUpperCase()} contract listed`;
+      const sym = leg.symbol;
+      if (key === "oi") return `${sym} · OI: ${Number(leg.oi).toFixed(4)} BTC (${_ocFmtCompact(leg.oi_usd)}) · ${Number(leg.oi_pct_of_max || 0).toFixed(0)}% of max`;
+      if (key === "oi_chg_6h") return `${sym} · 6h OI Change: $${Number(leg.oi_chg_6h || 0).toFixed(2)}`;
+      if (key === "vol") return `${sym} · 24h Vol: ${Number(leg.volume).toFixed(4)} BTC (${_ocFmtCompact(leg.turnover_usd)})`;
+      if (key === "iv") return `${sym} · IV Bid/Mark/Ask: ${leg.bid_iv_pct ?? "-"}/${leg.mark_iv_pct ?? "-"}/${leg.ask_iv_pct ?? "-"}%`;
+      if (key === "delta") return `${sym} · Delta: ${leg.delta ?? "-"} · P(ITM) ≈ ${leg.prob_itm_pct ?? "-"}%`;
+      if (key === "gamma") return `${sym} · Gamma: ${leg.gamma ?? "-"} (Delta change per $1 spot)`;
+      if (key === "theta") return `${sym} · Theta: ${leg.theta ?? "-"} USD/day per 1 BTC`;
+      if (key === "vega") return `${sym} · Vega: ${leg.vega ?? "-"} USD per +1% IV`;
+      if (key === "rho") return `${sym} · Rho: ${leg.rho ?? "-"} USD per +1% rate`;
+      if (key === "pitm") return `${sym} · Est. Probability ITM at expiry: ${leg.prob_itm_pct ?? "-"}%`;
+      if (key === "bid") return `${sym} · Best Bid: $${Number(leg.bid).toFixed(1)} · Size: ${Number(leg.bid_size || 0).toFixed(0)} · Market SELL fills here`;
+      if (key === "ask") return `${sym} · Best Ask: $${Number(leg.ask).toFixed(1)} · Size: ${Number(leg.ask_size || 0).toFixed(0)} · Market BUY fills here`;
+      if (key === "spd") return `${sym} · Spread: $${Number(leg.spread_usd || 0).toFixed(1)} (${leg.spread_pct ?? "-"}% of mid)`;
+      return `${sym} · Mark: $${Number(leg.mark).toFixed(1)} · Intr $${Number(leg.intrinsic).toFixed(1)} / Extr $${Number(leg.extrinsic).toFixed(1)} · BE $${Number(leg.breakeven).toLocaleString()}`;
+    };
+
     const fmtCell = (leg, key, side, strike) => {
       const isSel = _ocState.selected && _ocState.selected.side === side && Math.abs(_ocState.selected.strike - strike) < 1e-6;
       const itmCls = leg && leg.itm ? (side === "call" ? " oc-itm-call" : " oc-itm-put") : "";
       const selCls = isSel ? " oc-cell-selected" : "";
-      const attr = `data-oc-strike="${strike}" data-oc-side="${side}"`;
+      const attr = `data-oc-strike="${strike}" data-oc-side="${side}" title="${_paEsc(cellTitle(leg, key, side))}"`;
       if (!leg) return `<td class="oc-dim${selCls}" ${attr}>--</td>`;
       if (key === "oi") {
         const w = Math.max(0, Math.min(100, Number(leg.oi_pct_of_max || 0)));
@@ -10791,6 +11030,7 @@
       return `<td class="${itmCls}${selCls}" ${attr}><strong>${leg.mark > 0 ? Number(leg.mark).toFixed(1) : "-"}</strong></td>`;
     };
 
+    const wrap = document.getElementById("ocChainWrap");
     const body = document.getElementById("ocChainBody");
     if (!body) return;
     if (!rows.length) {
@@ -10798,23 +11038,47 @@
       return;
     }
 
+    const prevTop = wrap ? wrap.scrollTop : 0;
+    const prevLeft = wrap ? wrap.scrollLeft : 0;
+
     const totalCols = cCols.length + pCols.length + 1;
     let spotInserted = false;
     const htmlParts = [];
     for (const r of rows) {
       if (!spotInserted && spot > 0 && r.strike > spot) {
         spotInserted = true;
-        htmlParts.push(`<tr class="oc-spot-divider"><td colspan="${totalCols}">── LIVE SPOT: $${spot.toLocaleString("en-US", { maximumFractionDigits: 1 })} ──</td></tr>`);
+        htmlParts.push(`<tr class="oc-spot-divider" title="Live underlying index spot crossover"><td colspan="${totalCols}">── LIVE SPOT: $${spot.toLocaleString("en-US", { maximumFractionDigits: 1 })} ──</td></tr>`);
       }
       const tagsHtml = (r.tags || []).map((t) => `<span class="oc-strike-tag ${t.toLowerCase()}">${t}</span>`).join("");
+      const combM = ((r.call ? Number(r.call.mark || 0) : 0) + (r.put ? Number(r.put.mark || 0) : 0));
+      const strikeTt = `Strike $${Number(r.strike).toLocaleString()} (${r.distance_pct >= 0 ? "+" : ""}${r.distance_pct}% vs spot) · Comb Mark: $${combM.toFixed(1)}${(r.tags || []).length ? " · Tags: " + r.tags.join(", ") : ""}`;
       htmlParts.push(`
         <tr class="${r.is_atm ? "oc-atm-row" : ""}">
           ${cCols.map((c) => fmtCell(r.call, c.k, "call", r.strike)).join("")}
-          <td class="oc-strike-cell" data-oc-strike="${r.strike}" data-oc-side="call">${Number(r.strike).toLocaleString()}${tagsHtml}</td>
+          <td class="oc-strike-cell" data-oc-strike="${r.strike}" data-oc-side="call" title="${_paEsc(strikeTt)}">${Number(r.strike).toLocaleString()}${tagsHtml}</td>
           ${pCols.map((c) => fmtCell(r.put, c.k, "put", r.strike)).join("")}
         </tr>`);
     }
     body.innerHTML = htmlParts.join("");
+
+    // Preserve user scroll position on 1s ticks; center ATM/Spot only after explicit view/expiry/window change
+    if (wrap) {
+      if (_ocState.needsCenterScroll) {
+        _ocState.needsCenterScroll = false;
+        const anchor = body.querySelector(".oc-spot-divider") || body.querySelector(".oc-atm-row");
+        if (anchor) {
+          const headH = head ? head.offsetHeight : 50;
+          wrap.scrollTop = Math.max(0, anchor.offsetTop - headH - (wrap.clientHeight - headH) / 2 + anchor.offsetHeight / 2);
+        }
+        // Center horizontally on Strike column when table overflows width
+        if (wrap.scrollWidth > wrap.clientWidth) {
+          wrap.scrollLeft = Math.round((wrap.scrollWidth - wrap.clientWidth) / 2);
+        }
+      } else {
+        wrap.scrollTop = prevTop;
+        wrap.scrollLeft = prevLeft;
+      }
+    }
   }
 
   function renderOcInspector(data) {

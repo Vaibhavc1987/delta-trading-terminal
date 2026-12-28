@@ -1899,6 +1899,7 @@ class TerminalHandler(BaseHTTPRequestHandler):
                     expiry_bucket=expiry_bucket,
                     settlement_time=settlement_time,
                     force_refresh=force_flag,
+                    max_age=0.9,
                 )
             )
             return

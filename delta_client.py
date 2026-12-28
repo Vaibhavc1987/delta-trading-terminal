@@ -250,10 +250,10 @@ class DeltaExchangeClient:
             self._products_ts = now
         return normalized
 
-    def get_tickers(self, force_refresh: bool = False) -> Dict[str, Dict[str, Any]]:
+    def get_tickers(self, force_refresh: bool = False, max_age: float = 10.0) -> Dict[str, Dict[str, Any]]:
         now = time.time()
         with self._lock:
-            if not force_refresh and self._tickers_cache and (now - self._tickers_ts) < 10:
+            if not force_refresh and self._tickers_cache and (now - self._tickers_ts) < max(0.2, float(max_age)):
                 return self._tickers_cache
 
         res = self.request("GET", "/v2/tickers")
@@ -393,6 +393,7 @@ class DeltaExchangeClient:
         expiry_bucket: Optional[str] = None,
         settlement_time: Optional[str] = None,
         force_refresh: bool = False,
+        max_age: float = 10.0,
     ) -> Dict[str, Any]:
         """
         Build a live Delta Exchange India option chain for an underlying asset,
@@ -402,7 +403,7 @@ class DeltaExchangeClient:
         from options_strategy import classify_expiry_bucket
 
         products = self.get_products()
-        tickers = self.get_tickers(force_refresh=force_refresh)
+        tickers = self.get_tickers(force_refresh=force_refresh, max_age=max_age)
         u_req = (underlying or "BTC").strip().upper()
 
         all_opt_products = [

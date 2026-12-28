@@ -484,15 +484,17 @@ def build_options_dashboard(
     expiry_bucket: Optional[str] = None,
     settlement_time: Optional[str] = None,
     force_refresh: bool = False,
+    max_age: float = 0.9,
 ) -> Dict[str, Any]:
     chain = delta_client.get_option_chain(
         underlying=underlying,
         expiry_bucket=expiry_bucket,
         settlement_time=settlement_time,
         force_refresh=force_refresh,
+        max_age=max_age,
     )
     if not chain or not chain.get("success"):
         return {"success": False, "error": (chain or {}).get("error") or "Failed to load option chain"}
     products = delta_client.get_products()
-    tickers = delta_client.get_tickers(force_refresh=False)
+    tickers = delta_client.get_tickers(force_refresh=False, max_age=max(max_age, 1.0))
     return analyze_option_chain_payload(chain, products=products, tickers=tickers)

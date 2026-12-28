@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261228f" />
+  <link rel="stylesheet" href="/styles.css?v=20261228h" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -1491,7 +1491,7 @@
           <button type="button" class="oc-pill" data-oc-cm="greeks">GREEKS</button>
         </div>
         <button type="button" class="oc-btn active" id="btnOcToggleCharts" title="Show/Hide OI, Smile &amp; Term Structure charts">CHARTS</button>
-        <button type="button" class="oc-btn active" id="btnOcAutoRefresh" title="Toggle 10s Auto-Refresh">AUTO 10s</button>
+        <button type="button" class="oc-btn active" id="btnOcAutoRefresh" title="Toggle 1-second live refresh">AUTO 1s</button>
         <button type="button" class="oc-btn sync" id="btnOcRefresh" title="Force refresh live Delta option chain">↻ SYNC</button>
         <span class="oc-upd-lbl" id="ocUpdatedLbl">--</span>
       </div>
@@ -1499,28 +1499,28 @@
 
     <!-- ROW 2: 8-CARD INSTITUTIONAL SME KPI STRIP -->
     <div class="oc-kpi-grid" id="ocKpiGrid">
-      <div class="oc-kpi"><span class="oc-kpi-k">SPOT / BASIS</span><strong class="oc-kpi-v" id="ocKpiSpot">--</strong><span class="oc-kpi-s" id="ocKpiBasis">--</span></div>
-      <div class="oc-kpi"><span class="oc-kpi-k">ATM STRADDLE · 1σ MOVE</span><strong class="oc-kpi-v amber" id="ocKpiStraddle">--</strong><span class="oc-kpi-s" id="ocKpiExpRange">--</span></div>
-      <div class="oc-kpi"><span class="oc-kpi-k">ATM IV · TERM STRUCT</span><strong class="oc-kpi-v cyan" id="ocKpiAtmIv">--</strong><span class="oc-kpi-s" id="ocKpiTermState">--</span></div>
-      <div class="oc-kpi"><span class="oc-kpi-k">PCR (OI / VOL)</span><strong class="oc-kpi-v" id="ocKpiPcr">--</strong><span class="oc-kpi-s" id="ocKpiOiTotals">--</span></div>
-      <div class="oc-kpi"><span class="oc-kpi-k">MAX PAIN</span><strong class="oc-kpi-v amber" id="ocKpiMaxPain">--</strong><span class="oc-kpi-s" id="ocKpiMaxPainDist">--</span></div>
-      <div class="oc-kpi"><span class="oc-kpi-k">OI WALLS (CE / PE)</span><strong class="oc-kpi-v" id="ocKpiWalls">--</strong><span class="oc-kpi-s" id="ocKpiWallDist">--</span></div>
-      <div class="oc-kpi"><span class="oc-kpi-k">25Δ SKEW / FLY</span><strong class="oc-kpi-v" id="ocKpiSkew">--</strong><span class="oc-kpi-s" id="ocKpiFly">--</span></div>
-      <div class="oc-kpi"><span class="oc-kpi-k">NET GEX (1% MOVE)</span><strong class="oc-kpi-v" id="ocKpiGex">--</strong><span class="oc-kpi-s" id="ocKpiGexRegime">--</span></div>
+      <div class="oc-kpi" title="Live underlying index spot price, perpetual futures basis, and funding rate"><div class="oc-kpi-top"><span class="oc-kpi-k">SPOT / BASIS</span><button type="button" class="oc-info-btn" data-oc-info="spot_basis" title="Click for explanation">i</button></div><strong class="oc-kpi-v" id="ocKpiSpot">--</strong><span class="oc-kpi-s" id="ocKpiBasis">--</span></div>
+      <div class="oc-kpi" title="ATM Call + Put combined premium (market-implied ±1σ move until expiry)"><div class="oc-kpi-top"><span class="oc-kpi-k">ATM STRADDLE · 1σ MOVE</span><button type="button" class="oc-info-btn" data-oc-info="straddle_move" title="Click for explanation">i</button></div><strong class="oc-kpi-v amber" id="ocKpiStraddle">--</strong><span class="oc-kpi-s" id="ocKpiExpRange">--</span></div>
+      <div class="oc-kpi" title="Average ATM Implied Volatility and slope across expiries (Contango vs Backwardation)"><div class="oc-kpi-top"><span class="oc-kpi-k">ATM IV · TERM STRUCT</span><button type="button" class="oc-info-btn" data-oc-info="atm_iv_term" title="Click for explanation">i</button></div><strong class="oc-kpi-v cyan" id="ocKpiAtmIv">--</strong><span class="oc-kpi-s" id="ocKpiTermState">--</span></div>
+      <div class="oc-kpi" title="Put-Call Ratio by Open Interest and 24h Volume (sentiment &amp; hedging gauge)"><div class="oc-kpi-top"><span class="oc-kpi-k">PCR (OI / VOL)</span><button type="button" class="oc-info-btn" data-oc-info="pcr" title="Click for explanation">i</button></div><strong class="oc-kpi-v" id="ocKpiPcr">--</strong><span class="oc-kpi-s" id="ocKpiOiTotals">--</span></div>
+      <div class="oc-kpi" title="Expiry price where option buyers receive minimum total payout (potential pin zone)"><div class="oc-kpi-top"><span class="oc-kpi-k">MAX PAIN</span><button type="button" class="oc-info-btn" data-oc-info="max_pain" title="Click for explanation">i</button></div><strong class="oc-kpi-v amber" id="ocKpiMaxPain">--</strong><span class="oc-kpi-s" id="ocKpiMaxPainDist">--</span></div>
+      <div class="oc-kpi" title="Highest Call OI strike (overhead resistance) and highest Put OI strike (support)"><div class="oc-kpi-top"><span class="oc-kpi-k">OI WALLS (CE / PE)</span><button type="button" class="oc-info-btn" data-oc-info="oi_walls" title="Click for explanation">i</button></div><strong class="oc-kpi-v" id="ocKpiWalls">--</strong><span class="oc-kpi-s" id="ocKpiWallDist">--</span></div>
+      <div class="oc-kpi" title="25Δ Put IV minus 25Δ Call IV (Risk Reversal skew) and wing convexity (Butterfly)"><div class="oc-kpi-top"><span class="oc-kpi-k">25Δ SKEW / FLY</span><button type="button" class="oc-info-btn" data-oc-info="skew_fly" title="Click for explanation">i</button></div><strong class="oc-kpi-v" id="ocKpiSkew">--</strong><span class="oc-kpi-s" id="ocKpiFly">--</span></div>
+      <div class="oc-kpi" title="Estimated net dealer Gamma Exposure per 1% spot move (pinning vs breakout regime)"><div class="oc-kpi-top"><span class="oc-kpi-k">NET GEX (1% MOVE)</span><button type="button" class="oc-info-btn" data-oc-info="net_gex" title="Click for explanation">i</button></div><strong class="oc-kpi-v" id="ocKpiGex">--</strong><span class="oc-kpi-s" id="ocKpiGexRegime">--</span></div>
     </div>
 
     <!-- ROW 3: COLLAPSIBLE 3-CHART ANALYTICS DECK -->
     <div class="oc-charts-deck" id="ocChartsDeck">
       <div class="oc-chart-card">
-        <div class="oc-chart-hdr"><span>OI PROFILE BY STRIKE</span><span class="oc-chart-leg"><i class="dot-c"></i>CE <i class="dot-p"></i>PE <i class="dot-mp"></i>MP</span></div>
+        <div class="oc-chart-hdr"><span class="oc-chart-title">OI PROFILE BY STRIKE <button type="button" class="oc-info-btn" data-oc-info="chart_oi" title="Click for explanation">i</button></span><span class="oc-chart-leg"><i class="dot-c"></i>CE <i class="dot-p"></i>PE <i class="dot-mp"></i>MP</span></div>
         <canvas id="ocChartOi" class="oc-canvas"></canvas>
       </div>
       <div class="oc-chart-card">
-        <div class="oc-chart-hdr"><span>IV SMILE &amp; SKEW</span><span class="oc-chart-leg"><i class="dot-civ"></i>CE IV <i class="dot-piv"></i>PE IV</span></div>
+        <div class="oc-chart-hdr"><span class="oc-chart-title">IV SMILE &amp; SKEW <button type="button" class="oc-info-btn" data-oc-info="chart_smile" title="Click for explanation">i</button></span><span class="oc-chart-leg"><i class="dot-civ"></i>CE IV <i class="dot-piv"></i>PE IV</span></div>
         <canvas id="ocChartSmile" class="oc-canvas"></canvas>
       </div>
       <div class="oc-chart-card">
-        <div class="oc-chart-hdr"><span>IV TERM STRUCTURE</span><span class="oc-chart-leg">ATM IV% across expiries</span></div>
+        <div class="oc-chart-hdr"><span class="oc-chart-title">IV TERM STRUCTURE <button type="button" class="oc-info-btn" data-oc-info="chart_term" title="Click for explanation">i</button></span><span class="oc-chart-leg">ATM IV% across expiries</span></div>
         <canvas id="ocChartTerm" class="oc-canvas"></canvas>
       </div>
     </div>
@@ -1539,6 +1539,16 @@
     <div class="oc-inspector" id="ocInspector">
       <div class="oc-insp-empty" id="ocInspContent">Click any Call, Put, or Strike row to inspect Intrinsic/Extrinsic value, Book Depth, Breakeven, P(ITM), Margin, RT Fee, and stage in F4 FnO.</div>
       <button type="button" class="oc-stage-btn hidden" id="btnOcStageF4">→ LOAD IN F4 FnO</button>
+    </div>
+
+    <!-- FLOATING INFO POPOVER FOR EVERY KPI / CHART / COLUMN `i` BUTTON -->
+    <div class="oc-info-popover hidden" id="ocInfoPopover" role="dialog" aria-live="polite">
+      <div class="oc-info-pop-hdr">
+        <span id="ocInfoPopTitle">Metric Info</span>
+        <button type="button" class="oc-info-pop-close" id="btnOcInfoClose" title="Close">✕</button>
+      </div>
+      <div class="oc-info-pop-body" id="ocInfoPopBody"></div>
+      <div class="oc-info-pop-live" id="ocInfoPopLive"></div>
     </div>
   </section>
 
@@ -2695,6 +2705,6 @@
   </div>
 
   <script src="/chart.js?v=20261226c"></script>
-  <script src="/app.js?v=20261228f"></script>
+  <script src="/app.js?v=20261228h"></script>
 </body>
 </html>
