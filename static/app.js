@@ -5651,6 +5651,156 @@
     if (ecEl && document.activeElement !== ecEl && cfg.expiry_cutoff_mins !== undefined && cfg.expiry_cutoff_mins !== null) {
       ecEl.value = String(cfg.expiry_cutoff_mins);
     }
+    const schedChk = document.getElementById("optScheduleEnabled");
+    if (schedChk && document.activeElement !== schedChk && cfg.schedule_enabled !== undefined && cfg.schedule_enabled !== null) {
+      schedChk.checked = !!cfg.schedule_enabled;
+    }
+    if (cfg.schedule_start_time) {
+      apply12hTimeToSelects("optSchedStart", cfg.schedule_start_time);
+    }
+    if (cfg.schedule_stop_time) {
+      apply12hTimeToSelects("optSchedStop", cfg.schedule_stop_time);
+    }
+    const schedExitChk = document.getElementById("optScheduleExitOnStop");
+    if (schedExitChk && document.activeElement !== schedExitChk && cfg.schedule_exit_on_stop !== undefined && cfg.schedule_exit_on_stop !== null) {
+      schedExitChk.checked = !!cfg.schedule_exit_on_stop;
+    }
+    renderOptionsScheduleUI(snap);
+  }
+
+  function populateScheduleMinuteSelects() {
+    ["optSchedStartMin", "optSchedStopMin"].forEach((id) => {
+      const sel = document.getElementById(id);
+      if (!sel || sel.options.length === 60) return;
+      const frag = document.createDocumentFragment();
+      for (let m = 0; m < 60; m++) {
+        const opt = document.createElement("option");
+        const val = String(m).padStart(2, "0");
+        opt.value = val;
+        opt.textContent = val;
+        if (m === 30) opt.selected = true;
+        frag.appendChild(opt);
+      }
+      sel.appendChild(frag);
+    });
+  }
+
+  function apply12hTimeToSelects(prefix, timeStr) {
+    const hrEl = document.getElementById(`${prefix}Hr`);
+    const minEl = document.getElementById(`${prefix}Min`);
+    const apEl = document.getElementById(`${prefix}AmPm`);
+    if (!hrEl || !minEl || !apEl) return;
+    const ae = document.activeElement;
+    if (ae === hrEl || ae === minEl || ae === apEl) return;
+    const m = String(timeStr || "").trim().match(/^(\d{1,2})\s*:\s*(\d{2})\s*(AM|PM)$/i);
+    if (!m) return;
+    const hr = Math.max(1, Math.min(12, Number(m[1])));
+    const mn = Math.max(0, Math.min(59, Number(m[2])));
+    const ap = m[3].toUpperCase();
+    hrEl.value = String(hr).padStart(2, "0");
+    minEl.value = String(mn).padStart(2, "0");
+    apEl.value = ap;
+  }
+
+  function readOptionsScheduleFromUI() {
+    const enabled = !!document.getElementById("optScheduleEnabled")?.checked;
+    const exitOnStop = document.getElementById("optScheduleExitOnStop")
+      ? !!document.getElementById("optScheduleExitOnStop").checked
+      : true;
+    const sh = document.getElementById("optSchedStartHr")?.value || "12";
+    const sm = document.getElementById("optSchedStartMin")?.value || "30";
+    const sap = document.getElementById("optSchedStartAmPm")?.value || "AM";
+    const eh = document.getElementById("optSchedStopHr")?.value || "01";
+    const em = document.getElementById("optSchedStopMin")?.value || "30";
+    const eap = document.getElementById("optSchedStopAmPm")?.value || "PM";
+    return {
+      schedule_enabled: enabled,
+      schedule_start_time: `${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")} ${sap.toUpperCase()}`,
+      schedule_stop_time: `${String(eh).padStart(2, "0")}:${String(em).padStart(2, "0")} ${eap.toUpperCase()}`,
+      schedule_exit_on_stop: exitOnStop,
+    };
+  }
+
+  function parse12hToMinsClient(str, fallbackMins) {
+    const m = String(str || "").trim().match(/^(\d{1,2})\s*:\s*(\d{2})\s*(AM|PM)$/i);
+    if (!m) return fallbackMins;
+    const hr = Number(m[1]);
+    const mn = Number(m[2]);
+    const ap = m[3].toUpperCase();
+    if (hr < 1 || hr > 12 || mn < 0 || mn > 59) return fallbackMins;
+    const h24 = ap === "AM" ? (hr === 12 ? 0 : hr) : (hr === 12 ? 12 : hr + 12);
+    return h24 * 60 + mn;
+  }
+
+  function evalClientScheduleWindowIST(enabled, startStr, stopStr) {
+    const nowUtcMs = Date.now();
+    const istDate = new Date(nowUtcMs + 5.5 * 3600 * 1000);
+    const curH24 = istDate.getUTCHours();
+    const curM = istDate.getUTCMinutes();
+    const curMins = curH24 * 60 + curM;
+    const curAp = curH24 < 12 ? "AM" : "PM";
+    const curH12 = curH24 % 12 === 0 ? 12 : curH24 % 12;
+    const nowIst12h = `${String(curH12).padStart(2, "0")}:${String(curM).padStart(2, "0")} ${curAp} IST`;
+
+    const sMins = parse12hToMinsClient(startStr, 30);
+    const eMins = parse12hToMinsClient(stopStr, 810);
+    let isOvernight = false;
+    let durationMins = 1440;
+    let inWindowRaw = true;
+    if (sMins === eMins) {
+      isOvernight = false;
+      durationMins = 1440;
+      inWindowRaw = true;
+    } else if (sMins < eMins) {
+      isOvernight = false;
+      durationMins = eMins - sMins;
+      inWindowRaw = curMins >= sMins && curMins < eMins;
+    } else {
+      isOvernight = true;
+      durationMins = (1440 - sMins) + eMins;
+      inWindowRaw = curMins >= sMins || curMins < eMins;
+    }
+    return {
+      enabled: !!enabled,
+      start_time: startStr,
+      stop_time: stopStr,
+      now_ist_12h: nowIst12h,
+      in_window: !enabled || inWindowRaw,
+      in_window_raw: inWindowRaw,
+      is_overnight: isOvernight,
+      duration_mins: durationMins,
+    };
+  }
+
+  function renderOptionsScheduleUI(snap) {
+    const box = document.getElementById("optScheduleBox");
+    const badge = document.getElementById("optScheduleBadge");
+    const hint = document.getElementById("optScheduleHint");
+    const cur = readOptionsScheduleFromUI();
+    const ev = evalClientScheduleWindowIST(cur.schedule_enabled, cur.schedule_start_time, cur.schedule_stop_time);
+    const nowLabel = (snap && snap.schedule && snap.schedule.now_ist_12h) || ev.now_ist_12h;
+    if (box) box.classList.toggle("sched-on", cur.schedule_enabled);
+    if (!badge || !hint) return;
+    if (!cur.schedule_enabled) {
+      badge.textContent = "OFF";
+      badge.className = "opt-rule-badge locked";
+      hint.textContent = `OFF · Runs 24/7 — enable to define Start & Stop window (${cur.schedule_start_time} – ${cur.schedule_stop_time} IST · Now ${nowLabel})`;
+      return;
+    }
+    const hrs = Math.floor(ev.duration_mins / 60);
+    const mins = ev.duration_mins % 60;
+    const durTxt = `${hrs}h ${String(mins).padStart(2, "0")}m`;
+    const ovTxt = ev.is_overnight ? " · overnight" : "";
+    const stopAct = cur.schedule_exit_on_stop ? "Auto-exits at Stop" : "Holds for TP/SL, pauses new entries";
+    if (ev.in_window_raw) {
+      badge.textContent = "IN WINDOW";
+      badge.className = "opt-rule-badge ok";
+      hint.innerHTML = `<span class="green">Active ${cur.schedule_start_time} – ${cur.schedule_stop_time} IST (${durTxt}${ovTxt})</span> · Now ${nowLabel} · ${stopAct}`;
+    } else {
+      badge.textContent = "OUTSIDE WINDOW";
+      badge.className = "opt-rule-badge armed";
+      hint.innerHTML = `<span class="amber">Outside window (${cur.schedule_start_time} – ${cur.schedule_stop_time} IST, ${durTxt}${ovTxt})</span> · Now ${nowLabel} · Waits for ${cur.schedule_start_time} IST`;
+    }
   }
 
   function hydrateOptionsRuleInputsFromConfig(cfg) {
@@ -5955,6 +6105,20 @@
   }
 
   function bindOptionsStrategyUI() {
+    populateScheduleMinuteSelects();
+    try {
+      const savedSched = JSON.parse(localStorage.getItem("delta_opt_schedule_cfg") || "null");
+      if (savedSched && typeof savedSched === "object") {
+        const sc = document.getElementById("optScheduleEnabled");
+        if (sc && savedSched.schedule_enabled !== undefined) sc.checked = !!savedSched.schedule_enabled;
+        if (savedSched.schedule_start_time) apply12hTimeToSelects("optSchedStart", savedSched.schedule_start_time);
+        if (savedSched.schedule_stop_time) apply12hTimeToSelects("optSchedStop", savedSched.schedule_stop_time);
+        const se = document.getElementById("optScheduleExitOnStop");
+        if (se && savedSched.schedule_exit_on_stop !== undefined) se.checked = !!savedSched.schedule_exit_on_stop;
+      }
+    } catch (_) {}
+    renderOptionsScheduleUI(state.opt.statusSnap);
+
     document.querySelectorAll(".opt-em-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         setExecModeFromAnywhere(btn.dataset.optMode);
@@ -6320,6 +6484,38 @@
     };
     ["optFeeAdjustPnl", "optShortOptMarginRoe", "optEmergencySlPct", "optExpiryCutoffMins"].forEach((id) => {
       document.getElementById(id)?.addEventListener("change", () => pushP0SafetyGuards());
+    });
+
+    const pushScheduleSettings = async () => {
+      const payload = readOptionsScheduleFromUI();
+      try {
+        localStorage.setItem("delta_opt_schedule_cfg", JSON.stringify(payload));
+      } catch (_) {}
+      renderOptionsScheduleUI(state.opt.statusSnap);
+      if (state.opt.statusSnap?.config) {
+        const res = await apiPost("/api/options/strategy/settings", payload);
+        if (res && res.success) {
+          state.opt.statusSnap = res;
+          renderOptionsStrategyStatus(res);
+        }
+      }
+      flashChartToast(
+        payload.schedule_enabled
+          ? `TRADING WINDOW ON: ${payload.schedule_start_time} – ${payload.schedule_stop_time} IST`
+          : "TRADING WINDOW: OFF (24/7)"
+      );
+    };
+    [
+      "optScheduleEnabled",
+      "optSchedStartHr",
+      "optSchedStartMin",
+      "optSchedStartAmPm",
+      "optSchedStopHr",
+      "optSchedStopMin",
+      "optSchedStopAmPm",
+      "optScheduleExitOnStop",
+    ].forEach((id) => {
+      document.getElementById(id)?.addEventListener("change", () => pushScheduleSettings());
     });
 
     document.getElementById("btnOptStart")?.addEventListener("click", () => handleOptionsStartClick());
@@ -7813,6 +8009,7 @@
       short_option_margin_roe: document.getElementById("optShortOptMarginRoe") ? !!document.getElementById("optShortOptMarginRoe").checked : true,
       emergency_sl_pct: Math.max(0, Math.min(200, Number(document.getElementById("optEmergencySlPct")?.value ?? 60))),
       expiry_cutoff_mins: Math.max(15, Math.min(360, Math.round(Number(document.getElementById("optExpiryCutoffMins")?.value ?? 120)))),
+      ...readOptionsScheduleFromUI(),
     };
   }
 
@@ -7851,6 +8048,7 @@
           <div>Exit Rules: TP <strong>${tpTxt}</strong> (Active Anytime) · SL <strong>${slTxt}</strong> (Locked until all tranches filled)</div>
           <div>Trailing SL: <strong>${payload.tsl_enabled ? `ON (Arms +${payload.tsl_activate_pct}% · Trail ${payload.tsl_trail_pct}%)` : "OFF"}</strong></div>
           <div>Session SL Limit (5:30–5:30 PM IST): <strong>${payload.max_session_sls > 0 ? `Max ${payload.max_session_sls} SL${payload.max_session_sls === 1 ? "" : "s"} · Auto-Start 5:31 PM: ${payload.auto_resume_next_session ? "ON" : "OFF"}` : "UNLIMITED"}</strong></div>
+          <div>Trading Time Window (IST): <strong>${payload.schedule_enabled ? `${payload.schedule_start_time} – ${payload.schedule_stop_time} IST (${payload.schedule_exit_on_stop ? "Auto-Exit at Stop" : "Hold for TP/SL"})` : "OFF (24/7)"}</strong></div>
           <div>Auto Re-Enter (on TP/SL exit): <strong>${payload.auto_reenter ? "ON (Prevailing Underlying Rate)" : "OFF"}</strong></div>
         `;
         openModal("modalConfirmLiveOptions");
@@ -8176,7 +8374,7 @@
       const beTxt = isFut
         ? `~${estBeRoe.toFixed(1)}% ROE @ ${lev}x`
         : (estBeRoe > 0 ? `~${estBeRoe.toFixed(1)}%` : "0.118% RT × lev");
-      if (on && isFut && tr < estBeRoe) {
+      if (tslOn && isFut && tr < estBeRoe) {
         feeBeEl.innerHTML = `<span class="opt-fee-warn">⚠ TSL Drop ${tr}% &lt; ${estBeRoe.toFixed(1)}% fee breakeven @ ${lev}x!</span> · Emerg SL: ${emerg > 0 ? "-" + emerg + "%" : "OFF"} · Cut: ${cutM}m`;
       } else {
         const feeTag = m.est_rt_fee_usd > 0 ? ` (est $${Number(m.est_rt_fee_usd).toFixed(2)})` : "";
@@ -8315,18 +8513,20 @@
       EXITING_RETRY: `⚠ EXITING RETRY — AUTO-CLOSING REMAINING LEG EVERY 2S`,
       PAUSED_SESSION_SL: `⏸ SESSION SL LIMIT (${sess.sl_count || 0}/${sess.max_sls || 0}) · AUTO-START ${sess.resume_label || "5:31 PM IST"}`,
       PAUSED_NEXT_SESSION: `⏸ ${pauseLbl} · AUTO-START ${sess.resume_label || "5:31 PM IST"}`,
+      PAUSED_SCHEDULE_WINDOW: `⏰ OUTSIDE WINDOW · AUTO-START ${snap.schedule?.start_time || cfg?.schedule_start_time || "12:30 AM"} IST`,
       STOPPED: "STOPPED / PAUSED",
       EXITED_TP: `${cycTag}EXITED — PROFIT TARGET HIT`,
       EXITED_TSL: `${cycTag}EXITED — TRAILING SL LOCKED PROFIT`,
       EXITED_SL: `${cycTag}EXITED — STOP LOSS HIT`,
       EXITED_MANUAL: `${cycTag}EXITED — MANUAL FORCE EXIT`,
+      EXITED_SCHEDULE_STOP: `${cycTag}EXITED — TRADING WINDOW STOP (${snap.schedule?.stop_time || cfg?.schedule_stop_time || "01:30 PM"} IST)`,
     };
     if (titleEl) {
       titleEl.textContent = statusLabels[status] || `STATUS: ${status}`;
       titleEl.className = `algo-master-title ${
         status === "EXITING_RETRY" || status === "EXITED_SL"
           ? "red"
-          : status === "PAUSED_SESSION_SL" || status === "PAUSED_NEXT_SESSION"
+          : status === "PAUSED_SESSION_SL" || status === "PAUSED_NEXT_SESSION" || status === "PAUSED_SCHEDULE_WINDOW"
           ? "amber"
           : running || status === "EXITED_TP" || status === "EXITED_TSL"
           ? "green"
@@ -8340,7 +8540,11 @@
         const cfgHasC = optHasCall(cfg.strategy_type);
         const cfgHasP = optHasPut(cfg.strategy_type);
         const cfgContracts = cfgIsFut ? (cfg.future_symbol || `${cfg.underlying}USD`) : [cfgHasC ? cfg.call_symbol : "", cfgHasP ? cfg.put_symbol : ""].filter(Boolean).join(" + ");
-        if ((status === "PAUSED_SESSION_SL" || status === "PAUSED_NEXT_SESSION") && totalLots === 0) {
+        if (status === "PAUSED_SCHEDULE_WINDOW" && totalLots === 0) {
+          const wStart = snap.schedule?.start_time || cfg.schedule_start_time || "12:30 AM";
+          const wStop = snap.schedule?.stop_time || cfg.schedule_stop_time || "01:30 PM";
+          subEl.innerHTML = `${optDirBadgeHtml(cfg.side, cfg.strategy_type)} <span>WINDOW: ${wStart} → ${wStop} IST · ${cfg.mode.toUpperCase()} ${optStrategyDisplayName(cfg.strategy_type, cfg.side)}${levTag} · ${cfgContracts}</span>`;
+        } else if ((status === "PAUSED_SESSION_SL" || status === "PAUSED_NEXT_SESSION") && totalLots === 0) {
           const otmNum = Number(cfg.otm_pct || 0);
           const stLbl = cfgIsFut
             ? `${optStrategyDisplayName(cfg.strategy_type, cfg.side)} (PERP)`
@@ -8510,9 +8714,10 @@
       btnStart.disabled = running;
       btnStart.textContent = status === "STOPPED" && totalLots > 0 ? "▶ RESUME" : "▶ START";
     }
-    if (btnStop) btnStop.disabled = !running && status !== "PAUSED_SESSION_SL" && status !== "PAUSED_NEXT_SESSION";
-    if (btnExit) btnExit.disabled = !(totalLots > 0 || running || status === "EXITING_RETRY" || status === "PAUSED_SESSION_SL" || status === "PAUSED_NEXT_SESSION") || status.startsWith("EXITED_");
+    if (btnStop) btnStop.disabled = !running && status !== "PAUSED_SESSION_SL" && status !== "PAUSED_NEXT_SESSION" && status !== "PAUSED_SCHEDULE_WINDOW";
+    if (btnExit) btnExit.disabled = !(totalLots > 0 || running || status === "EXITING_RETRY" || status === "PAUSED_SESSION_SL" || status === "PAUSED_NEXT_SESSION" || status === "PAUSED_SCHEDULE_WINDOW") || status.startsWith("EXITED_");
     if (btnReset) btnReset.disabled = running;
+    renderOptionsScheduleUI(snap);
 
     // Panel 2 Scope Indicator Pill (UPCOMING CYCLE ONLY when a position is open)
     const hasActivePos = optHasActiveOpenCycle(snap);

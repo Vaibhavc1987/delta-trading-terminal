@@ -33,6 +33,7 @@ import datetime
 import json
 import math
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -63,6 +64,86 @@ def get_btc_session_info(now_ts: Optional[float] = None) -> Dict[str, Any]:
         "session_id": sess_start.strftime("%Y-%m-%d"),
         "next_resume_ts": int(next_resume.timestamp()),
         "next_resume_label": next_resume.strftime("%d %b %H:%M IST"),
+    }
+
+
+def format_minutes_to_12h(total_mins: int) -> str:
+    """Format minutes since midnight (0..1439) into canonical 'hh:mm AM/PM'."""
+    m_all = int(total_mins) % 1440
+    h24, m = divmod(m_all, 60)
+    ampm = "AM" if h24 < 12 else "PM"
+    h12 = h24 % 12
+    if h12 == 0:
+        h12 = 12
+    return f"{h12:02d}:{m:02d} {ampm}"
+
+
+_TIME_12H_RE = re.compile(r"^\s*(\d{1,2})\s*:\s*(\d{2})\s*(AM|PM)\s*$", re.IGNORECASE)
+_TIME_24H_RE = re.compile(r"^\s*(\d{1,2})\s*:\s*(\d{2})\s*$")
+
+
+def parse_12h_time_to_minutes(raw: Any, default_mins: int = 30) -> Tuple[int, str]:
+    """Parse a 12-hour 'hh:mm AM/PM' string (or 24-hour 'HH:MM' fallback) into (mins_since_midnight, canonical_12h)."""
+    s = str(raw or "").strip()
+    m12 = _TIME_12H_RE.match(s)
+    if m12:
+        hr = int(m12.group(1))
+        mn = int(m12.group(2))
+        ap = m12.group(3).upper()
+        if 1 <= hr <= 12 and 0 <= mn <= 59:
+            h24 = (0 if hr == 12 else hr) if ap == "AM" else (12 if hr == 12 else hr + 12)
+            total = h24 * 60 + mn
+            return total, format_minutes_to_12h(total)
+    m24 = _TIME_24H_RE.match(s)
+    if m24:
+        h24 = int(m24.group(1))
+        mn = int(m24.group(2))
+        if 0 <= h24 <= 23 and 0 <= mn <= 59:
+            total = h24 * 60 + mn
+            return total, format_minutes_to_12h(total)
+    d = int(default_mins) % 1440
+    return d, format_minutes_to_12h(d)
+
+
+def evaluate_schedule_window(
+    now_ts: Optional[float],
+    enabled: bool,
+    start_str: str,
+    stop_str: str,
+) -> Dict[str, Any]:
+    """Evaluate whether current IST time falls inside the configured 12-hour AM/PM Start..Stop window."""
+    ts = now_ts if now_ts is not None else time.time()
+    dt_ist = datetime.datetime.fromtimestamp(ts, tz=IST_TZ)
+    cur_mins = dt_ist.hour * 60 + dt_ist.minute
+    start_mins, start_canon = parse_12h_time_to_minutes(start_str, 30)
+    stop_mins, stop_canon = parse_12h_time_to_minutes(stop_str, 810)
+
+    if start_mins == stop_mins:
+        is_overnight = False
+        duration_mins = 1440
+        in_window_raw = True
+    elif start_mins < stop_mins:
+        is_overnight = False
+        duration_mins = stop_mins - start_mins
+        in_window_raw = start_mins <= cur_mins < stop_mins
+    else:
+        is_overnight = True
+        duration_mins = (1440 - start_mins) + stop_mins
+        in_window_raw = (cur_mins >= start_mins) or (cur_mins < stop_mins)
+
+    in_window = True if (not enabled) else in_window_raw
+    return {
+        "enabled": bool(enabled),
+        "start_time": start_canon,
+        "stop_time": stop_canon,
+        "start_mins": start_mins,
+        "stop_mins": stop_mins,
+        "cur_mins": cur_mins,
+        "now_ist_12h": dt_ist.strftime("%I:%M %p IST"),
+        "in_window": in_window,
+        "in_window_raw": in_window_raw,
+        "is_overnight": is_overnight,
+        "duration_mins": duration_mins,
     }
 
 
@@ -191,10 +272,16 @@ def _normalize_rule_field(key: str, val: Any) -> Tuple[bool, Any]:
         return True, ("pnl" if str(val).strip().lower() == "pnl" else "pct")
     if key == "price_source":
         return True, ("ltp" if str(val).strip().lower() == "ltp" else "bid_ask")
-    if key in ("tsl_enabled", "auto_resume_next_session", "fee_adjust_pnl", "short_option_margin_roe"):
+    if key in ("tsl_enabled", "auto_resume_next_session", "fee_adjust_pnl", "short_option_margin_roe", "schedule_enabled", "schedule_exit_on_stop"):
         if isinstance(val, str):
             return True, val.strip().lower() in ("1", "true", "yes", "on")
         return True, bool(val)
+    if key == "schedule_start_time":
+        _, canon = parse_12h_time_to_minutes(val, 30)
+        return True, canon
+    if key == "schedule_stop_time":
+        _, canon = parse_12h_time_to_minutes(val, 810)
+        return True, canon
     try:
         if key == "entry_spread":
             return True, max(0.0, float(val))
@@ -271,6 +358,10 @@ class OptionsStrategyConfig:
     short_option_margin_roe: bool = True # Use posted short-option margin as ROE% denominator instead of raw premium
     expiry_cutoff_mins: int = 120        # Safety cutoff (min) before expiry: blocks T1, laddering & re-entry (15..360)
     emergency_sl_pct: float = 60.0       # Hard max-loss kill-switch active EVEN while entries_complete=False (0 = Off)
+    schedule_enabled: bool = False       # Enable toggleable Start/Stop IST trading time window (12hr AM/PM)
+    schedule_start_time: str = "12:30 AM"  # Window start time (IST, 12-hour AM/PM)
+    schedule_stop_time: str = "01:30 PM"   # Window stop time (IST, 12-hour AM/PM)
+    schedule_exit_on_stop: bool = True   # Exit open positions at Market at Stop Time (False = hold for TP/SL, block new entries)
     next_rules: Dict[str, Any] = field(default_factory=dict)  # Queued rule overrides for upcoming cycle only
 
     def resolved_upcoming_rules(self) -> Dict[str, Any]:
@@ -457,6 +548,10 @@ class OptionsStrategyConfig:
         cfg.emergency_sl_pct = max(0.0, min(200.0, float(cfg.emergency_sl_pct if cfg.emergency_sl_pct is not None else 60.0)))
         cfg.fee_adjust_pnl = bool(cfg.fee_adjust_pnl)
         cfg.short_option_margin_roe = bool(cfg.short_option_margin_roe)
+        cfg.schedule_enabled = bool(cfg.schedule_enabled)
+        cfg.schedule_exit_on_stop = bool(cfg.schedule_exit_on_stop)
+        _, cfg.schedule_start_time = parse_12h_time_to_minutes(cfg.schedule_start_time, 30)
+        _, cfg.schedule_stop_time = parse_12h_time_to_minutes(cfg.schedule_stop_time, 810)
         raw_nr = data.get("next_rules")
         parsed_nr: Dict[str, Any] = {}
         if isinstance(raw_nr, dict):
@@ -511,6 +606,10 @@ class OptionsStrategyConfig:
             "short_option_margin_roe": self.short_option_margin_roe,
             "expiry_cutoff_mins": self.expiry_cutoff_mins,
             "emergency_sl_pct": self.emergency_sl_pct,
+            "schedule_enabled": self.schedule_enabled,
+            "schedule_start_time": self.schedule_start_time,
+            "schedule_stop_time": self.schedule_stop_time,
+            "schedule_exit_on_stop": self.schedule_exit_on_stop,
             "next_rules": dict(self.next_rules),
         }
 
@@ -577,6 +676,7 @@ class OptionsSpreadStrategyManager:
         self.session_resume_ts: int = 0
         self.session_resume_label: str = ""
         self.session_pause_reason: str = ""
+        self._schedule_fresh_on_open: bool = False
         self.logs: List[Dict[str, Any]] = []
         self._load_state_locked()
 
@@ -650,6 +750,7 @@ class OptionsSpreadStrategyManager:
                 "session_resume_ts": self.session_resume_ts,
                 "session_resume_label": self.session_resume_label,
                 "session_pause_reason": self.session_pause_reason,
+                "schedule_fresh_on_open": self._schedule_fresh_on_open,
                 "logs": list(self.logs[:120]),
             }
             tmp_path = f"{self._state_file}.tmp"
@@ -690,8 +791,9 @@ class OptionsSpreadStrategyManager:
             self.session_resume_ts = max(0, int(data.get("session_resume_ts") or 0))
             self.session_resume_label = str(data.get("session_resume_label") or "")
             self.session_pause_reason = str(data.get("session_pause_reason") or "")
+            self._schedule_fresh_on_open = bool(data.get("schedule_fresh_on_open", False))
             self.logs = list(data.get("logs") or [])
-            if self.status in ("PAUSED_SESSION_SL", "PAUSED_NEXT_SESSION", "EXITED_TP", "EXITED_TSL", "EXITED_SL", "EXITED_MANUAL", "IDLE"):
+            if self.status in ("PAUSED_SESSION_SL", "PAUSED_NEXT_SESSION", "PAUSED_SCHEDULE_WINDOW", "EXITED_TP", "EXITED_TSL", "EXITED_SL", "EXITED_MANUAL", "EXITED_SCHEDULE_STOP", "IDLE"):
                 self.tranches = []
                 self.entries_complete = False
                 self.entries_complete_reason = ""
@@ -800,6 +902,38 @@ class OptionsSpreadStrategyManager:
                     if ok and abs(float(new_esl) - float(cfg.emergency_sl_pct)) > 1e-9:
                         cfg.emergency_sl_pct = new_esl
                         changes.append(f"Emergency SL {'OFF' if new_esl <= 0 else f'-{new_esl:g}%'}")
+
+                # Global Trading Time Window (IST, 12-hour AM/PM) — applies immediately across current & upcoming cycles
+                sched_changed = False
+                if "schedule_enabled" in body and body["schedule_enabled"] is not None:
+                    ok, new_se = _normalize_rule_field("schedule_enabled", body["schedule_enabled"])
+                    if ok and new_se != cfg.schedule_enabled:
+                        cfg.schedule_enabled = new_se
+                        sched_changed = True
+                if "schedule_start_time" in body and body["schedule_start_time"] not in (None, ""):
+                    ok, new_sst = _normalize_rule_field("schedule_start_time", body["schedule_start_time"])
+                    if ok and new_sst != cfg.schedule_start_time:
+                        cfg.schedule_start_time = new_sst
+                        sched_changed = True
+                if "schedule_stop_time" in body and body["schedule_stop_time"] not in (None, ""):
+                    ok, new_spt = _normalize_rule_field("schedule_stop_time", body["schedule_stop_time"])
+                    if ok and new_spt != cfg.schedule_stop_time:
+                        cfg.schedule_stop_time = new_spt
+                        sched_changed = True
+                if "schedule_exit_on_stop" in body and body["schedule_exit_on_stop"] is not None:
+                    ok, new_eos = _normalize_rule_field("schedule_exit_on_stop", body["schedule_exit_on_stop"])
+                    if ok and new_eos != cfg.schedule_exit_on_stop:
+                        cfg.schedule_exit_on_stop = new_eos
+                        changes.append(f"Exit at Stop {'ON' if new_eos else 'OFF'}")
+                if sched_changed:
+                    changes.append(
+                        f"Trading Window {'ON' if cfg.schedule_enabled else 'OFF'} "
+                        f"({cfg.schedule_start_time} – {cfg.schedule_stop_time} IST)"
+                    )
+                    if (not cfg.schedule_enabled) and self.running and self.status == "PAUSED_SCHEDULE_WINDOW":
+                        self._schedule_fresh_on_open = False
+                        self.status = "ARMED_WAITING_T1"
+                        changes.append("Schedule pause cleared — resuming entry monitoring")
 
                 # Pre-process TP/SL modes so value unit formatting matches the target scope's mode
                 ordered_rule_keys = (
@@ -1713,6 +1847,7 @@ class OptionsSpreadStrategyManager:
                 self.realized_pnl_usd = 0.0
                 self.exit_summary = None
                 self.pending_exit = None
+                self._schedule_fresh_on_open = False
                 self._reset_tsl_state_locked()
                 self.status = "ARMED_WAITING_T1"
             else:
@@ -1727,10 +1862,11 @@ class OptionsSpreadStrategyManager:
             self.running = True
             self._consecutive_call_errors = 0
             lev_note = f" · Lev {cfg.leverage}x" if (cfg.side == "sell" or cfg.is_future) else ""
+            win_note = f" · Window {cfg.schedule_start_time}–{cfg.schedule_stop_time} IST" if cfg.schedule_enabled else ""
             self._log(
                 "START",
                 f"Started Cycle #{self.cycle_no} {cfg.mode.upper()} {cfg.strategy_label()} "
-                f"({cfg.contracts_label()}){lev_note} · {cfg.max_tranches} tranches (step {cfg.ladder_step_pct}%) · "
+                f"({cfg.contracts_label()}){lev_note}{win_note} · {cfg.max_tranches} tranches (step {cfg.ladder_step_pct}%) · "
                 f"TP {cfg.tp_value}{'%' if cfg.tp_mode == 'pct' else ' USD'} · "
                 f"SL {cfg.sl_value}{'%' if cfg.sl_mode == 'pct' else ' USD'} (locked until entries complete) · "
                 f"Auto Re-Enter: {'ON' if cfg.auto_reenter else 'OFF'}",
@@ -1744,15 +1880,19 @@ class OptionsSpreadStrategyManager:
     def stop(self) -> Dict[str, Any]:
         with self._lock:
             had_pending = self.pending_exit is not None or self.status == "EXITING_RETRY"
-            if self.running or self.status in ("PAUSED_SESSION_SL", "PAUSED_NEXT_SESSION", "EXITING_RETRY") or self.pending_exit is not None:
+            if self.running or self.status in ("PAUSED_SESSION_SL", "PAUSED_NEXT_SESSION", "PAUSED_SCHEDULE_WINDOW", "EXITING_RETRY") or self.pending_exit is not None:
                 was_sched = self.status in ("PAUSED_SESSION_SL", "PAUSED_NEXT_SESSION")
+                was_win = self.status == "PAUSED_SCHEDULE_WINDOW"
                 self.running = False
                 self.pending_exit = None
+                self._schedule_fresh_on_open = False
                 self._clear_session_resume_locked()
-                if self.status not in ("EXITED_TP", "EXITED_TSL", "EXITED_SL", "EXITED_MANUAL", "IDLE"):
+                if self.status not in ("EXITED_TP", "EXITED_TSL", "EXITED_SL", "EXITED_MANUAL", "EXITED_SCHEDULE_STOP", "IDLE"):
                     self.status = "STOPPED"
                 if had_pending:
                     msg = "Strategy stopped by user — pending exit retries halted. Open tranches (if any) remain on exchange until closed or Force Exited."
+                elif was_win:
+                    msg = "Trading time window schedule stopped by user."
                 elif was_sched:
                     msg = "Scheduled 5:31 PM IST session auto-start cancelled by user."
                 else:
@@ -1778,6 +1918,7 @@ class OptionsSpreadStrategyManager:
             self._consecutive_call_errors = 0
             self._reset_tsl_state_locked()
             self.session_sl_count = 0
+            self._schedule_fresh_on_open = False
             self._clear_session_resume_locked()
             self.logs = []
             self._save_state_locked()
@@ -2468,6 +2609,34 @@ class OptionsSpreadStrategyManager:
                 self._save_state_locked()
                 return self.snapshot()
 
+        # Trading Time Window (IST, 12-hour AM/PM) pause on stop-time close or out-of-window exit
+        sched = evaluate_schedule_window(self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time)
+        if status_code == "EXITED_SCHEDULE_STOP":
+            self.running = True
+            self._schedule_fresh_on_open = True
+            self.status = "PAUSED_SCHEDULE_WINDOW"
+            self._reset_tsl_state_locked()
+            self._clear_session_resume_locked()
+            self._log(
+                "SCHEDULE_WAIT",
+                f"Position closed at Stop Time ({sched['stop_time']} IST). Waiting for next window start at {sched['start_time']} IST.",
+            )
+            self._save_state_locked()
+            return self.snapshot()
+        if allow_reenter and cfg.auto_reenter and cfg.schedule_enabled and not sched["in_window"]:
+            self.running = True
+            self._schedule_fresh_on_open = True
+            self.status = "PAUSED_SCHEDULE_WINDOW"
+            self._reset_tsl_state_locked()
+            self._clear_session_resume_locked()
+            self._log(
+                "SCHEDULE_WAIT",
+                f"Cycle #{self.cycle_no} exited outside trading window ({sched['start_time']} – {sched['stop_time']} IST). "
+                f"Auto-reentry paused until {sched['start_time']} IST.",
+            )
+            self._save_state_locked()
+            return self.snapshot()
+
         # Auto Re-Enter fresh strategy at prevailing underlying rate if still in START mode (TP/TSL/SL only, NEVER Manual Force Exit!)
         if allow_reenter and cfg.auto_reenter:
             reentered = self._auto_reenter_locked(cfg)
@@ -2883,6 +3052,18 @@ class OptionsSpreadStrategyManager:
                 self.session_sl_count = 0
                 self._clear_session_resume_locked()
                 pause_desc = f" (after {prev_reason})" if prev_reason and prev_status == "PAUSED_NEXT_SESSION" else ""
+                sched = evaluate_schedule_window(self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time)
+                if cfg.schedule_enabled and not sched["in_window"]:
+                    self.running = True
+                    self._schedule_fresh_on_open = True
+                    self.status = "PAUSED_SCHEDULE_WINDOW"
+                    self._log(
+                        "SCHEDULE_WAIT",
+                        f"New BTC session (5:31 PM IST) started{pause_desc} — Session SL count reset (0/{cfg.max_session_sls}). "
+                        f"Waiting for trading window start at {sched['start_time']} IST.",
+                    )
+                    self._save_state_locked()
+                    return self.snapshot()
                 self._log(
                     "SESSION_AUTO_START",
                     f"New BTC trading session (5:31 PM IST) started{pause_desc} — Session SL count reset (0/{cfg.max_session_sls}). "
@@ -2909,6 +3090,55 @@ class OptionsSpreadStrategyManager:
             if self.status not in ("PAUSED_SESSION_SL", "PAUSED_NEXT_SESSION"):
                 self._sync_session_window_locked()
             self._reconcile_tsl_state_locked()
+
+            # Priority 0.75: Trading Time Window Enforcement (IST, 12-hour AM/PM)
+            sched = evaluate_schedule_window(
+                self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time
+            )
+            if self.running and cfg.schedule_enabled:
+                if not sched["in_window"]:
+                    if len(self.tranches) == 0:
+                        if self.status != "PAUSED_SCHEDULE_WINDOW":
+                            self.status = "PAUSED_SCHEDULE_WINDOW"
+                            self._log(
+                                "SCHEDULE_WAIT",
+                                f"Outside trading window ({sched['start_time']} – {sched['stop_time']} IST, now {sched['now_ist_12h']}). "
+                                f"Waiting to auto-start at {sched['start_time']} IST.",
+                            )
+                            self._save_state_locked()
+                        self.last_tick_ts = int(self._now())
+                        return self.snapshot()
+                    elif cfg.schedule_exit_on_stop:
+                        self.last_tick_ts = int(self._now())
+                        self._exit_all_locked(
+                            f"TRADING WINDOW STOP ({sched['stop_time']} IST)",
+                            "EXITED_SCHEDULE_STOP",
+                            allow_reenter=False,
+                        )
+                        return self.snapshot()
+                    # else: schedule_exit_on_stop == False -> allow TP/TSL/SL monitoring below, but block new ladder tranches!
+                elif self.status == "PAUSED_SCHEDULE_WINDOW":
+                    need_fresh = bool(self._schedule_fresh_on_open)
+                    self._schedule_fresh_on_open = False
+                    self._log(
+                        "SCHEDULE_START",
+                        f"Trading window OPEN ({sched['start_time']} – {sched['stop_time']} IST, now {sched['now_ist_12h']}) — starting strategy.",
+                    )
+                    if need_fresh and self._resolve_fresh_legs is not None:
+                        reentered = self._auto_reenter_locked(cfg, force_fresh_expiry=True)
+                        if reentered:
+                            return self.snapshot()
+                        if self._last_reenter_blocked_by_lock:
+                            self.running = False
+                            self.status = "STOPPED"
+                            self._save_state_locked()
+                            return self.snapshot()
+                    self.status = "ARMED_WAITING_T1"
+                    self._save_state_locked()
+            elif self.running and (not cfg.schedule_enabled) and self.status == "PAUSED_SCHEDULE_WINDOW":
+                self._schedule_fresh_on_open = False
+                self.status = "ARMED_WAITING_T1"
+                self._save_state_locked()
 
             quotes = self._combined_quotes(cfg)
             if quotes["ok"]:
@@ -2996,8 +3226,8 @@ class OptionsSpreadStrategyManager:
                         self._exit_all_locked(f"TRAILING SL HIT ({tsl_lbl})", "EXITED_TSL", allow_reenter=True)
                         return self.snapshot()
 
-            # 4) LADDER ENTRY CHECK (if entries are not yet complete)
-            if not self.entries_complete and len(self.tranches) < cfg.max_tranches:
+            # 4) LADDER ENTRY CHECK (if entries are not yet complete and inside trading window)
+            if (not cfg.schedule_enabled or sched["in_window"]) and (not self.entries_complete) and len(self.tranches) < cfg.max_tranches:
                 trig = self._compute_next_ladder_trigger(cfg)
                 if trig is not None:
                     ladder_hit = (comb_ent_px <= trig) if cfg.side == "buy" else (comb_ent_px >= trig)
@@ -3069,6 +3299,15 @@ class OptionsSpreadStrategyManager:
                     "resume_ts": self.session_resume_ts,
                     "resume_label": self.session_resume_label,
                     "pause_reason": self.session_pause_reason,
+                },
+                "schedule": {
+                    **evaluate_schedule_window(
+                        self._now(),
+                        cfg.schedule_enabled if cfg else False,
+                        cfg.schedule_start_time if cfg else "12:30 AM",
+                        cfg.schedule_stop_time if cfg else "01:30 PM",
+                    ),
+                    "exit_on_stop": bool(cfg.schedule_exit_on_stop) if cfg else True,
                 },
                 "realized_pnl_usd": self.realized_pnl_usd,
                 "exit_summary": dict(self.exit_summary) if self.exit_summary else None,
