@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261228c" />
+  <link rel="stylesheet" href="/styles.css?v=20261228d" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -1386,6 +1386,7 @@
           <span class="pa-stat-lbl">PAPER / LIVE AVAIL</span>
           <strong class="pa-stat-val" id="paTelBal">--</strong>
         </div>
+        <button class="pa-note-btn" id="btnPaProductNote" type="button" title="Plain-English Product Note for Pure Algos">📘 PRODUCT NOTE</button>
         <button class="pa-sync-btn" id="btnPaRefresh" type="button" title="Force refresh live BTC Weekly chain & 1h regime">↻ SYNC</button>
       </div>
     </div>
@@ -1808,6 +1809,7 @@
         <button class="strat-note-tab" data-note-tab="supertrend" type="button" role="tab">ST+EMA200</button>
         <button class="strat-note-tab" data-note-tab="avwap" type="button" role="tab">AVWAP</button>
         <button class="strat-note-tab" data-note-tab="fno" type="button" role="tab">F4 FnO</button>
+        <button class="strat-note-tab" data-note-tab="pure_algos" type="button" role="tab">F8 PURE ALGOS</button>
       </div>
       <div class="modal-body strat-notes-body" id="stratNotesBody"></div>
       <div class="modal-ftr">
@@ -2603,6 +2605,6 @@
   </div>
 
   <script src="/chart.js?v=20261226c"></script>
-  <script src="/app.js?v=20261228a"></script>
+  <script src="/app.js?v=20261228d"></script>
 </body>
 </html>

@@ -3221,6 +3221,21 @@ body.pure-algos-view-active #symbolSearchWrap {
 .pa-stat-val.amber { color: var(--amber); }
 .pa-stat-val.cyan { color: #38bdf8; }
 
+.pa-note-btn {
+  height: 30px;
+  padding: 0 10px;
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--amber);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pa-note-btn:hover { background: rgba(245, 158, 11, 0.24); }
+
 .pa-sync-btn {
   height: 30px;
   padding: 0 11px;

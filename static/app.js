@@ -3677,7 +3677,7 @@
       openModal("modalAlgo");
     });
     document.getElementById("btnOpenStrategyNotes")?.addEventListener("click", () => {
-      openStrategyNotesModal(state.activeView === "options" ? "fno" : state.model);
+      openStrategyNotesModal(state.activeView === "pure_algos" ? "pure_algos" : (state.activeView === "options" ? "fno" : state.model));
     });
     document.getElementById("stratNotesTabs")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-note-tab]");
@@ -3689,6 +3689,8 @@
       closeModal("modalStrategyNotes");
       if (tab === "fno") {
         setActiveView("options");
+      } else if (tab === "pure_algos") {
+        setActiveView("pure_algos", true);
       } else if (ALL_MODELS.includes(tab)) {
         setActiveView("futures");
         setActiveModel(tab, true);
@@ -5329,10 +5331,40 @@
       callout: "<strong>Live Forensic Audit Lessons (740 fills):</strong> <strong>98.5% taker market orders</strong> burned <strong>$69.97 (59.8% of capital)</strong>. At 150x, a 9% ROE drop is only a <strong>0.06% spot move</strong> (&lt; 0.118% RT fee!) — flipping 14/20 gross TSL wins negative. Restrict short options to <strong>2–7DTE Weekly</strong>, keep futures leverage ≤20x, and always obey the live fee-breakeven warning.",
       ctaLabel: "OPEN F4 FnO STRATEGY",
     },
+    pure_algos: {
+      title: "F8 PURE ALGOS — Simple Guide (Plain English)",
+      subtitle: "3 ready-made auto-pilot bots built from 1 full year (52 weeks) of real Bitcoin option history. Unlike F4 FnO (where you build custom rules), these bots follow fixed, tested rules automatically.",
+      badges: [
+        { cls: "ok", text: "3 TESTED WEEKLY BOTS" },
+        { cls: "ok", text: "STARTS IN PRACTICE (PAPER) MODE" },
+        { cls: "warn", text: "SEPARATE FROM F4 FnO" },
+      ],
+      longRules: [
+        "<strong>Bot #1 — Rent Collector (Weekly Short Strangle ±3%):</strong> When option prices are expensive, it bets Bitcoin stays calm inside ±3% for the week. If calm, it books +60% profit; if Bitcoin jumps too far, it cuts loss at -100%. Uses 25% of your wallet.",
+        "<strong>Bot #2 — Crash Insurance (Weekly Trend Long Put):</strong> Stays asleep until Bitcoin's 1-hour trend turns clearly DOWN. Then it spends just 3% of your wallet on a Put option that makes money if Bitcoin falls further. Can never be liquidated — max loss is that 3%.",
+        "<strong>Bot #3 — Big-Move Ticket (Weekly Long Strangle ±5%):</strong> Once a week, spends 3% of your wallet on cheap outer Up (+5%) and Down (-5%) options. If Bitcoin makes a huge move either way, it books +150% profit; if quiet, max loss is capped at that 3%.",
+      ],
+      shortRules: [
+        "<strong>Yes, all 3 can run together safely:</strong> Each bot checks its own condition independently and enters as soon as its trigger turns green. Because they trade different prices (±3%, ATM, ±5%), they never fight each other — and Bots #2 &amp; #3 naturally cushion Bot #1 during sudden crashes or spikes.",
+        "<strong>Max Wallet Used (~31% total):</strong> Even if all 3 enter at once, they allocate roughly 25% + 3% + 3% (~31%), leaving ~69% cash buffer in your wallet.",
+        "<strong>Minimum Balance Rule (1 Whole Lot):</strong> Delta requires at least 1 full lot (0.001 BTC). If a bot's slice (e.g. 3% or 25%) is smaller than 1 lot's cost, it shows 'Est 0L' and safely skips instead of failing.",
+        "<strong>4 Built-In Safety Nets:</strong> Starts in PAPER practice mode ($100k virtual); asks confirmation before LIVE; takes at most 1 trade per week per bot; auto-exits 2 hours before Friday 5:30 PM IST expiry (E-2h).",
+      ],
+      params: [
+        ["Bot #1 Min Wallet (1 lot)", "~$45 (10x) / ~$85 (5x)", "25% sleeve needs ~$11.15/lot @ 10x or ~$21.06/lot @ 5x."],
+        ["Bot #2 Min Wallet (1 lot)", "~$23 (5%) / ~$38 (3%)", "1 lot costs ~$1.14; small debit risk, zero liquidation risk."],
+        ["Bot #3 Min Wallet (1 lot)", "~$15 (5%) / ~$25 (3%)", "1 lot costs ~$0.76; small debit risk, zero liquidation risk."],
+        ["Trade Frequency", "Max 1× / Week / Bot", "No repeat churn on the same Friday expiry unless you click RESET."],
+        ["Expiry Safety Exit", "Friday 3:30 PM IST", "Auto-closes 2 hours before 5:30 PM IST settlement (E-2h) to avoid expiry chaos."],
+      ],
+      calloutCls: "ok",
+      callout: "<strong>Beginner Tip:</strong> Keep all 3 bots in <strong>PAPER</strong> mode first to watch them enter, manage profit/loss, and exit automatically with zero risk. Once comfortable and your live wallet covers 1+ lot for the bot(s) you want, switch only those bots to <strong>LIVE</strong>.",
+      ctaLabel: "OPEN F8 PURE ALGOS",
+    },
   };
 
   function openStrategyNotesModal(tabKey) {
-    const valid = STRATEGY_PRODUCT_NOTES[tabKey] ? tabKey : (state.activeView === "options" ? "fno" : state.model || "sfc3");
+    const valid = STRATEGY_PRODUCT_NOTES[tabKey] ? tabKey : (state.activeView === "pure_algos" ? "pure_algos" : (state.activeView === "options" ? "fno" : state.model || "sfc3"));
     renderStrategyNotesTab(valid);
     openModal("modalStrategyNotes");
   }
@@ -5356,8 +5388,12 @@
       const paramsHtml = note.params
         .map(([k, d, desc]) => `<tr><td><strong>${k}</strong></td><td class="amber">${d}</td><td>${desc}</td></tr>`)
         .join("");
-      const col1Title = key === "fno" ? "EXECUTION &amp; LADDER MECHANICS" : "LONG (BUY) RULES";
-      const col2Title = key === "fno" ? "P0 SAFETY &amp; SESSION GUARDS" : "SHORT (SELL) RULES";
+      const col1Title = key === "pure_algos"
+        ? "HOW EACH BOT WORKS (SIMPLE ANALOGY)"
+        : (key === "fno" ? "EXECUTION &amp; LADDER MECHANICS" : "LONG (BUY) RULES");
+      const col2Title = key === "pure_algos"
+        ? "DO THEY OVERLAP? BALANCE &amp; SAFETY"
+        : (key === "fno" ? "P0 SAFETY &amp; SESSION GUARDS" : "SHORT (SELL) RULES");
 
       body.innerHTML = `
         <div class="sn-hero">
@@ -5390,7 +5426,9 @@
 
     const cta = document.getElementById("btnNotesActivateModel");
     if (cta) {
-      const alreadyActive = (key === "fno" && state.activeView === "options") || (key !== "fno" && state.activeView === "futures" && state.model === key);
+      const alreadyActive = (key === "fno" && state.activeView === "options")
+        || (key === "pure_algos" && state.activeView === "pure_algos")
+        || (key !== "fno" && key !== "pure_algos" && state.activeView === "futures" && state.model === key);
       cta.classList.toggle("hidden", alreadyActive);
       cta.textContent = note.ctaLabel;
     }
@@ -10050,6 +10088,9 @@
   function activatePureAlgosView() {
     if (!_paBound) {
       _paBound = true;
+      document.getElementById("btnPaProductNote")?.addEventListener("click", () => {
+        openStrategyNotesModal("pure_algos");
+      });
       document.getElementById("btnPaRefresh")?.addEventListener("click", () => {
         pollPureAlgosStatus(true);
       });
