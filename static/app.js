@@ -7148,7 +7148,12 @@
         scale: lots * cv,
         avgEntry,
         liveComb: Number(m.live_combined_px || 0),
+        premiumUsd: isFuture ? 0 : lots * avgEntry * cv,
+        marginUsd: Number(m.total_margin_usd || (isFuture ? (lots * avgEntry * cv) / lev : m.total_entry_cost || lots * avgEntry * cv)),
         totalCost: Number(m.total_entry_cost || (isFuture ? (lots * avgEntry * cv) / lev : lots * avgEntry * cv)),
+        feeAdjustActive: !!(m.fee_adjust_active ?? cfg?.fee_adjust_pnl ?? false),
+        shortOptMarginRoeActive: !!(m.short_option_margin_roe_active ?? (cfg?.side === "sell" && !isFuture && cfg?.short_option_margin_roe)),
+        estRtFeeUsd: Number(m.est_rt_fee_usd || 0),
         spot,
         futureAvgEntry: isFuture ? avgEntry : 0,
         futureLiveExit: futLiveExit,
@@ -7213,7 +7218,25 @@
       scale: t1Lots * legs.cv,
       avgEntry: Number(legs.combEntry || 0),
       liveComb: Number(legs.combExit || legs.combEntry || 0),
-      totalCost: isFuture ? (t1Lots * Number(legs.combEntry || 0) * legs.cv) / lev : t1Lots * Number(legs.combEntry || 0) * legs.cv,
+      premiumUsd: isFuture ? 0 : t1Lots * Number(legs.combEntry || 0) * legs.cv,
+      marginUsd: isFuture
+        ? (t1Lots * Number(legs.combEntry || 0) * legs.cv) / lev
+        : state.opt.side === "sell"
+        ? t1Lots * Number(legs.costPerLot || 0)
+        : t1Lots * Number(legs.combEntry || 0) * legs.cv,
+      totalCost: (() => {
+        const prem = t1Lots * Number(legs.combEntry || 0) * legs.cv;
+        const marg = isFuture
+          ? prem / lev
+          : state.opt.side === "sell"
+          ? t1Lots * Number(legs.costPerLot || 0)
+          : prem;
+        const useShortRoe = state.opt.side === "sell" && !isFuture && !!document.getElementById("optShortOptMarginRoe")?.checked;
+        return isFuture || useShortRoe ? marg : prem;
+      })(),
+      feeAdjustActive: false,
+      shortOptMarginRoeActive: state.opt.side === "sell" && !isFuture && !!document.getElementById("optShortOptMarginRoe")?.checked,
+      estRtFeeUsd: 0,
       spot: Number(legs.spot || (isFuture ? legs.combEntry : (callStrike || putStrike || 0))),
       futureAvgEntry: isFuture ? Number(legs.fPx || legs.combEntry || 0) : 0,
       futureLiveExit: isFuture ? Number(legs.fExitPx || legs.combExit || legs.combEntry || 0) : 0,
@@ -7303,8 +7326,10 @@
 
     // Risk-Neutral Black-Scholes Probability of Profit (POP) at expiry using inferred Call/Put IV
     const refSpot = spot > 0 ? spot : isFuture ? avgEntry : (hasCall && hasPut ? 0.5 * (callStrike + putStrike) : callStrike || putStrike);
-    const ivCall = !isFuture && hasCall ? inferImpliedVol(refSpot, callStrike, model.dteYears, model.callMark || model.callLiveExit || avgEntry, true) : 0;
-    const ivPut = !isFuture && hasPut ? inferImpliedVol(refSpot, putStrike, model.dteYears, model.putMark || model.putLiveExit || avgEntry, false) : 0;
+    const cPxRef = model.callMark || model.callLiveExit || model.callAvgEntry || (hasCall && hasPut ? avgEntry * 0.5 : avgEntry);
+    const pPxRef = model.putMark || model.putLiveExit || model.putAvgEntry || (hasCall && hasPut ? avgEntry * 0.5 : avgEntry);
+    const ivCall = !isFuture && hasCall ? inferImpliedVol(refSpot, callStrike, model.dteYears, cPxRef, true) : 0;
+    const ivPut = !isFuture && hasPut ? inferImpliedVol(refSpot, putStrike, model.dteYears, pPxRef, false) : 0;
     const avgIv = !isFuture ? (hasCall && hasPut ? 0.5 * (ivCall + ivPut) : hasCall ? ivCall : ivPut) : 0;
     model.ivCall = ivCall;
     model.ivPut = ivPut;
@@ -7382,14 +7407,20 @@
         popEl.className = "opt-kpi-val";
       }
     }
+    const premUsd = isFuture ? 0 : Number(model.premiumUsd || (avgEntry * scale));
+    const roeDenom = Number(model.totalCost || premUsd);
+    const maxRoeTag =
+      !isFuture && side === "sell" && model.shortOptMarginRoeActive && roeDenom > 0
+        ? ` (+${((premUsd / roeDenom) * 100).toFixed(1)}% ROE)`
+        : "";
     if (maxProfEl) {
       if (isFuture) {
         maxProfEl.textContent = side === "buy" ? "UNLIMITED" : `+$${(avgEntry * scale).toFixed(2)}`;
       } else if (isSingleLeg && hasPut) {
         const maxAtZero = Math.max(0, putStrike - avgEntry) * scale;
-        maxProfEl.textContent = side === "buy" ? `+$${maxAtZero.toFixed(2)}` : `+$${totalCost.toFixed(2)}`;
+        maxProfEl.textContent = side === "buy" ? `+$${maxAtZero.toFixed(2)}` : `+$${premUsd.toFixed(2)}${maxRoeTag}`;
       } else {
-        maxProfEl.textContent = side === "buy" ? "UNLIMITED" : `+$${totalCost.toFixed(2)}`;
+        maxProfEl.textContent = side === "buy" ? "UNLIMITED" : `+$${premUsd.toFixed(2)}${maxRoeTag}`;
       }
     }
     if (maxLossEl) {
@@ -7397,9 +7428,9 @@
         maxLossEl.textContent = side === "buy" ? `-$${(avgEntry * scale).toFixed(2)}` : "UNLIMITED";
       } else if (isSingleLeg && hasPut) {
         const maxAtZero = Math.max(0, putStrike - avgEntry) * scale;
-        maxLossEl.textContent = side === "buy" ? `-$${totalCost.toFixed(2)}` : `-$${maxAtZero.toFixed(2)}`;
+        maxLossEl.textContent = side === "buy" ? `-$${premUsd.toFixed(2)}` : `-$${maxAtZero.toFixed(2)}`;
       } else {
-        maxLossEl.textContent = side === "buy" ? `-$${totalCost.toFixed(2)}` : "UNLIMITED";
+        maxLossEl.textContent = side === "buy" ? `-$${premUsd.toFixed(2)}` : "UNLIMITED";
       }
     }
     if (dteEl) dteEl.textContent = dteText;
@@ -7492,6 +7523,34 @@
               <td class="num ${clsOf(nPnl)}"><strong>${fPnl(nPnl)}</strong></td>
               <td class="num ${clsOf(nPct)}"><strong>${fPct(nPct)}</strong></td>
             </tr>`);
+          const showLiveRecon =
+            !model.isPreview && ((model.feeAdjustActive && model.estRtFeeUsd > 0) || model.shortOptMarginRoeActive);
+          if (showLiveRecon) {
+            const feeDed = model.feeAdjustActive ? Number(model.estRtFeeUsd || 0) : 0;
+            const liveNetPnl = nPnl - feeDed;
+            const liveBasis = roeDenom > 0 ? roeDenom : nCost;
+            const liveNetPct = liveBasis > 0 ? (liveNetPnl / liveBasis) * 100 : 0;
+            const reconTitle =
+              model.feeAdjustActive && model.shortOptMarginRoeActive
+                ? "NET LIVE (AFTER FEES · MARGIN ROE)"
+                : model.shortOptMarginRoeActive
+                ? "NET LIVE (MARGIN ROE)"
+                : "NET LIVE (AFTER FEES)";
+            const reconMeta =
+              model.feeAdjustActive && feeDed > 0
+                ? `Est. RT Fee+GST: -$${feeDed.toFixed(2)}`
+                : "Posted Margin Basis";
+            rows.push(`
+            <tr class="opt-greeks-highlight">
+              <td class="cyan"><strong>${reconTitle}</strong></td>
+              <td style="color:var(--txt-dim); font-size:10px;">${reconMeta}</td>
+              <td class="num">--</td>
+              <td class="num">--</td>
+              <td class="num"><strong>$${liveBasis.toFixed(2)}</strong></td>
+              <td class="num ${clsOf(liveNetPnl)}"><strong>${fPnl(liveNetPnl)}</strong></td>
+              <td class="num ${clsOf(liveNetPct)}"><strong>${fPct(liveNetPct)}</strong></td>
+            </tr>`);
+          }
           tbP.innerHTML = rows.join("");
         }
       }
@@ -7633,8 +7692,10 @@
 
     // Infer IVs first so X-axis adapts tightly to the actual expiry move (fixes squished 0 DTE & single-leg views)
     const refCenter = spot > 0 ? spot : isFuture ? P : hasCall && hasPut ? 0.5 * (Kc + Kp) : Kc || Kp;
-    const ivCall = !isFuture && hasCall ? inferImpliedVol(refCenter, Kc, dteYears, model.callMark || model.callLiveExit || P, true) : 0;
-    const ivPut = !isFuture && hasPut ? inferImpliedVol(refCenter, Kp, dteYears, model.putMark || model.putLiveExit || P, false) : 0;
+    const cPxRef = model.callMark || model.callLiveExit || model.callAvgEntry || (hasCall && hasPut ? P * 0.5 : P);
+    const pPxRef = model.putMark || model.putLiveExit || model.putAvgEntry || (hasCall && hasPut ? P * 0.5 : P);
+    const ivCall = !isFuture && hasCall ? inferImpliedVol(refCenter, Kc, dteYears, cPxRef, true) : 0;
+    const ivPut = !isFuture && hasPut ? inferImpliedVol(refCenter, Kp, dteYears, pPxRef, false) : 0;
     const avgIv = !isFuture ? (hasCall && hasPut ? 0.5 * (ivCall + ivPut) : hasCall ? ivCall : ivPut) : 0;
 
     // Adaptive X-axis domain spanning strike(s), breakeven(s), and 2.2-sigma expected move
@@ -7922,6 +7983,9 @@
 
       if (hoverEl) {
         const expPct = model.totalCost > 0 ? (hExp / model.totalCost) * 100 : 0;
+        const pctTag = model.shortOptMarginRoeActive
+          ? `ROE ${expPct >= 0 ? "+" : ""}${expPct.toFixed(1)}%`
+          : `${expPct >= 0 ? "+" : ""}${expPct.toFixed(1)}%`;
         if (isFuture) {
           hoverEl.textContent =
             `PRICE $${Math.round(hS).toLocaleString()} (${movePct >= 0 ? "+" : ""}${movePct.toFixed(2)}%) · ` +
@@ -7929,7 +7993,7 @@
         } else {
           hoverEl.textContent =
             `SPOT $${Math.round(hS).toLocaleString()} (${movePct >= 0 ? "+" : ""}${movePct.toFixed(1)}%) · ` +
-            `EXPIRY: ${hExp >= 0 ? "+" : "-"}$${Math.abs(hExp).toFixed(2)} (${expPct >= 0 ? "+" : ""}${expPct.toFixed(1)}%) · ` +
+            `EXPIRY: ${hExp >= 0 ? "+" : "-"}$${Math.abs(hExp).toFixed(2)} (${pctTag}) · ` +
             `T+0: ${hT0 >= 0 ? "+" : "-"}$${Math.abs(hT0).toFixed(2)}`;
         }
       }
