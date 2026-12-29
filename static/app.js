@@ -10732,14 +10732,60 @@
     lastHeaderMode: "",
     needsCenterScroll: true,
     openInfoKey: "",
+    chartHover: { oi: null, smile: null, term: null },
+    chartMeta: { oi: null, smile: null, term: null },
     data: null,
     selected: null, // { side: "call"|"put", strike: number }
   };
+
+  function _ocBiasFromOiWalls(s) {
+    const cw = s.call_wall;
+    const pw = s.put_wall;
+    const spot = Number(s.spot_price || 0);
+    if (!cw && !pw) return { bias: "SIDEWAYS", reason: "Insufficient OI wall data." };
+    const cOi = Number(cw?.oi_usd || cw?.oi || 0);
+    const pOi = Number(pw?.oi_usd || pw?.oi || 0);
+    const cDist = spot > 0 && cw ? Math.abs((Number(cw.strike) - spot) / spot * 100) : 99;
+    const pDist = spot > 0 && pw ? Math.abs((spot - Number(pw.strike)) / spot * 100) : 99;
+    if (pOi > cOi * 1.35 && cOi > 0) {
+      return { bias: "BULLISH", reason: `Put Wall (${_ocFmtCompact(pOi)}) outweighs Call Wall (${_ocFmtCompact(cOi)}) by ${(pOi / cOi).toFixed(2)}x — stronger downside support.` };
+    }
+    if (cOi > pOi * 1.35 && pOi > 0) {
+      return { bias: "BEARISH", reason: `Call Wall (${_ocFmtCompact(cOi)}) outweighs Put Wall (${_ocFmtCompact(pOi)}) by ${(cOi / pOi).toFixed(2)}x — heavier overhead resistance.` };
+    }
+    if (pDist < cDist * 0.45 && pDist < 2.5) {
+      return { bias: "BULLISH", reason: `Spot is near Put Wall support ($${Number(pw.strike).toLocaleString()}, ${pDist.toFixed(1)}% below) with room toward Call Wall.` };
+    }
+    if (cDist < pDist * 0.45 && cDist < 2.5) {
+      return { bias: "BEARISH", reason: `Spot is pressed near Call Wall resistance ($${Number(cw.strike).toLocaleString()}, ${cDist.toFixed(1)}% above).` };
+    }
+    return { bias: "SIDEWAYS", reason: `Balanced Call Wall (${_ocFmtCompact(cOi)}) vs Put Wall (${_ocFmtCompact(pOi)}) framing a range.` };
+  }
+
+  function _ocBiasFromSkew(s) {
+    const rr = s.skew_25d_rr;
+    if (rr == null) return { bias: "SIDEWAYS", reason: "25Δ skew unavailable for this expiry." };
+    if (rr > 1.5) return { bias: "BEARISH", reason: `25Δ RR +${Number(rr).toFixed(2)}% — puts command a rich premium (downside hedging/fear).` };
+    if (rr < -1.5) return { bias: "BULLISH", reason: `25Δ RR ${Number(rr).toFixed(2)}% — calls command a rich premium (upside demand).` };
+    return { bias: "SIDEWAYS", reason: `25Δ RR ${rr >= 0 ? "+" : ""}${Number(rr).toFixed(2)}% — balanced call/put volatility pricing.` };
+  }
 
   const OC_INFO_DOCS = {
     spot_basis: {
       title: "SPOT / BASIS / FUNDING",
       body: "Spot is the underlying index price used to settle options. Basis = Perpetual mark minus Spot; positive means futures trade at a premium (bullish demand). Funding is paid every 8h (+ means longs pay shorts).",
+      view: (d) => {
+        const s = d?.summary || {};
+        const bp = Number(s.basis_pct || 0);
+        const fr = s.funding_rate_pct != null ? Number(s.funding_rate_pct) : 0;
+        if (bp > 0.05 || (bp >= 0 && fr > 0.015)) {
+          return { bias: "BULLISH", reason: `Futures trade at a positive premium (Basis ${bp >= 0 ? "+" : ""}${bp.toFixed(2)}%, Funding ${fr >= 0 ? "+" : ""}${fr.toFixed(3)}%).` };
+        }
+        if (bp < -0.05 || fr < -0.005) {
+          return { bias: "BEARISH", reason: `Futures discount/negative funding (Basis ${bp.toFixed(2)}%, Funding ${fr.toFixed(3)}%) shows cautious/short demand.` };
+        }
+        return { bias: "SIDEWAYS", reason: `Flat basis (${bp >= 0 ? "+" : ""}${bp.toFixed(2)}%) and neutral funding (${fr >= 0 ? "+" : ""}${fr.toFixed(3)}%).` };
+      },
       live: (d) => {
         const s = d?.summary || {};
         return s.spot_price > 0
@@ -10750,6 +10796,22 @@
     straddle_move: {
       title: "ATM STRADDLE & 1σ IMPLIED MOVE",
       body: "Sum of the ATM Call + ATM Put mark price. Represents the market's expected ± move (roughly 1 standard deviation / ~68% probability range) until this expiry. Sellers profit if spot stays inside this band; buyers need a breakout past it.",
+      view: (d) => {
+        const s = d?.summary || {};
+        const mv = Number(s.implied_move_pct || 0);
+        const rr = s.skew_25d_rr != null ? Number(s.skew_25d_rr) : 0;
+        const pcr = s.pcr_oi != null ? Number(s.pcr_oi) : 1;
+        if (mv <= 2.2) {
+          return { bias: "SIDEWAYS", reason: `Market prices a contained ±${mv.toFixed(2)}% move ($${Number(s.expected_low || 0).toLocaleString()} – $${Number(s.expected_high || 0).toLocaleString()}).` };
+        }
+        if (rr > 2.0 || pcr <= 0.7) {
+          return { bias: "BEARISH", reason: `Wide ±${mv.toFixed(2)}% expected move paired with defensive positioning (RR ${rr >= 0 ? "+" : ""}${rr.toFixed(2)}%, PCR ${pcr.toFixed(2)}).` };
+        }
+        if (rr < -2.0 || pcr >= 1.2) {
+          return { bias: "BULLISH", reason: `Wide ±${mv.toFixed(2)}% expected move with upside/supported positioning (RR ${rr.toFixed(2)}%, PCR ${pcr.toFixed(2)}).` };
+        }
+        return { bias: "SIDEWAYS", reason: `Elevated ±${mv.toFixed(2)}% two-way volatility range without strong directional skew.` };
+      },
       live: (d) => {
         const s = d?.summary || {};
         return s.straddle_mark > 0
@@ -10760,6 +10822,16 @@
     atm_iv_term: {
       title: "ATM IV & TERM STRUCTURE",
       body: "ATM Implied Volatility measures how expensive options are right now. CONTANGO (far expiry IV > near IV) is normal calm markets; BACKWARDATION (near IV > far IV) signals panic, event risk, or a sharp move underway.",
+      view: (d) => {
+        const st = String((d?.summary || {}).term_structure_state || "");
+        if (st.includes("BACKWARD")) {
+          return { bias: "BEARISH", reason: "Inverted curve (Backwardation) signals elevated near-term stress or sharp downside hedging." };
+        }
+        if (st.includes("CONTANGO")) {
+          return { bias: "SIDEWAYS", reason: "Normal Contango slope indicates orderly, range-bound conditions favoring theta decay." };
+        }
+        return { bias: "SIDEWAYS", reason: "Flat term structure signals neutral volatility expectations across expiries." };
+      },
       live: (d) => {
         const s = d?.summary || {};
         if (!s.term_structure_state) return "";
@@ -10774,6 +10846,13 @@
     pcr: {
       title: "PUT-CALL RATIO (OI / VOL)",
       body: "Put Open Interest divided by Call Open Interest (and 24h Volume). High PCR (>1.2) means heavy put positioning/hedging (often contrarian support); low PCR (<0.7) means heavy call positioning (potential overhead supply).",
+      view: (d) => {
+        const pcr = (d?.summary || {}).pcr_oi;
+        if (pcr == null) return { bias: "SIDEWAYS", reason: "PCR OI unavailable." };
+        if (pcr >= 1.15) return { bias: "BULLISH", reason: `High PCR OI (${Number(pcr).toFixed(2)}) reflects strong put hedging / seller support floor.` };
+        if (pcr <= 0.75) return { bias: "BEARISH", reason: `Low PCR OI (${Number(pcr).toFixed(2)}) reflects heavy call buildup / overhead supply.` };
+        return { bias: "SIDEWAYS", reason: `Mid-range PCR OI (${Number(pcr).toFixed(2)}) shows balanced call/put positioning.` };
+      },
       live: (d) => {
         const s = d?.summary || {};
         if (s.pcr_oi == null) return "";
@@ -10784,6 +10863,14 @@
     max_pain: {
       title: "MAX PAIN STRIKE",
       body: "The expiry price where option buyers collectively receive the smallest payout (and sellers keep the most premium). Price sometimes gravitates near Max Pain during quiet expiry pinning — stronger when dealer Net GEX is positive.",
+      view: (d) => {
+        const s = d?.summary || {};
+        const dist = s.max_pain_dist_pct;
+        if (dist == null) return { bias: "SIDEWAYS", reason: "Max Pain unavailable." };
+        if (dist >= 0.5) return { bias: "BULLISH", reason: `Max Pain ($${Number(s.max_pain_strike).toLocaleString()}) sits +${Number(dist).toFixed(2)}% above spot — mild upward pin pull.` };
+        if (dist <= -0.5) return { bias: "BEARISH", reason: `Max Pain ($${Number(s.max_pain_strike).toLocaleString()}) sits ${Number(dist).toFixed(2)}% below spot — mild downward pin pull.` };
+        return { bias: "SIDEWAYS", reason: `Spot is already pinned near Max Pain ($${Number(s.max_pain_strike).toLocaleString()}, ${dist >= 0 ? "+" : ""}${Number(dist).toFixed(2)}%).` };
+      },
       live: (d) => {
         const s = d?.summary || {};
         return s.max_pain_strike
@@ -10794,6 +10881,7 @@
     oi_walls: {
       title: "CALL & PUT OI WALLS",
       body: "Call Wall (CW) is the strike with the largest Call OI — often acts as resistance / seller defense. Put Wall (PW) holds the largest Put OI — often acts as support / bounce zone.",
+      view: (d) => _ocBiasFromOiWalls(d?.summary || {}),
       live: (d) => {
         const s = d?.summary || {};
         if (!s.call_wall && !s.put_wall) return "";
@@ -10803,6 +10891,7 @@
     skew_fly: {
       title: "25Δ SKEW (RR) & BUTTERFLY",
       body: "Risk Reversal (RR) = 25Δ Put IV minus 25Δ Call IV. Positive RR means downside crash protection is more expensive than upside calls (fear/hedging). Butterfly measures how rich the wings are compared to ATM.",
+      view: (d) => _ocBiasFromSkew(d?.summary || {}),
       live: (d) => {
         const s = d?.summary || {};
         if (s.skew_25d_rr == null) return "";
@@ -10813,6 +10902,20 @@
     net_gex: {
       title: "NET DEALER GEX (1% MOVE)",
       body: "Estimated USD dealer Gamma Exposure per 1% underlying move. Positive (LONG GAMMA) = dealers hedge by selling rallies & buying dips (pinning/range-bound). Negative (SHORT GAMMA) = hedges amplify moves (trend/volatility breakout).",
+      view: (d) => {
+        const s = d?.summary || {};
+        const gex = Number(s.net_gex_usd || 0);
+        if (gex >= 0) {
+          return { bias: "SIDEWAYS", reason: `Positive Net GEX (+${_ocFmtCompact(gex)}) dampens volatility — dealers hedge against swings (pinning).` };
+        }
+        const bp = Number(s.basis_pct || 0);
+        const rr = s.skew_25d_rr != null ? Number(s.skew_25d_rr) : 0;
+        const pcr = s.pcr_oi != null ? Number(s.pcr_oi) : 1;
+        if (bp < 0 || rr > 1.5 || pcr < 0.75) {
+          return { bias: "BEARISH", reason: `Negative Net GEX (${_ocFmtCompact(gex)}) amplifies swings with bearish basis/skew/PCR pressure.` };
+        }
+        return { bias: "BULLISH", reason: `Negative Net GEX (${_ocFmtCompact(gex)}) amplifies breakouts with constructive basis/positioning.` };
+      },
       live: (d) => {
         const s = d?.summary || {};
         return s.gamma_regime ? `Live: ${_ocFmtCompact(s.net_gex_usd)} · ${s.gamma_regime}.` : "";
@@ -10821,18 +10924,27 @@
     chart_oi: {
       title: "OI PROFILE BY STRIKE",
       body: "Compares Call OI (red bars) vs Put OI (green bars) around ATM. Tall red bars highlight overhead supply; tall green bars highlight support; the dashed amber line marks Max Pain.",
-      live: () => "Tip: Look for thick Call & Put walls bracketing spot when trading short strangles.",
+      view: (d) => _ocBiasFromOiWalls(d?.summary || {}),
+      live: () => "Tip: Hover any strike bar on the chart to inspect exact CE/PE OI, Δ6h, and PCR.",
     },
     chart_smile: {
       title: "IV SMILE & SKEW CURVE",
       body: "Plots Call IV (cyan) and Put IV (amber) across strikes. Steep left side = expensive downside puts (crash protection). Steep right side = expensive upside calls. U-shape = elevated tail-move pricing.",
-      live: () => "Tip: Selling the steeper, overpriced wing collects extra IV edge.",
+      view: (d) => _ocBiasFromSkew(d?.summary || {}),
+      live: () => "Tip: Hover the curve to inspect exact Call IV%, Put IV%, Delta, and Skew at each strike.",
     },
     chart_term: {
       title: "IV TERM STRUCTURE",
       body: "ATM Implied Volatility plotted from the nearest expiry (0 DTE) out to Monthly. Upward slope = Contango (normal); downward slope = Backwardation (stress / short-term event priced in).",
+      view: (d) => {
+        const st = String((d?.summary || {}).term_structure_state || "");
+        if (st.includes("BACKWARD")) return { bias: "BEARISH", reason: "Near-term IV exceeds longer expiries (Backwardation) — short-term fear/stress." };
+        return { bias: "SIDEWAYS", reason: st.includes("CONTANGO") ? "Normal upward Contango curve favors range-bound decay strategies." : "Flat curve across expiries suggests neutral volatility expectations." };
+      },
       live: (d) => `Live curve: ${(d?.summary || {}).term_structure_state || "FLAT"} across ${(d?.charts?.term_structure || []).length} live expiries.`,
     },
+    hdr_calls: { title: "CALL OPTIONS (CE)", body: "Right to buy the underlying at the strike price. Calls gain value when spot rises above strike. Shaded rows are In-The-Money (Strike < Spot).", live: () => "Click any Call cell to inspect full contract metrics below." },
+    hdr_puts: { title: "PUT OPTIONS (PE)", body: "Right to sell the underlying at the strike price. Puts gain value when spot falls below strike. Shaded rows are In-The-Money (Strike > Spot).", live: () => "Click any Put cell to inspect full contract metrics below." },
     col_oi: { title: "OPEN INTEREST (OI)", body: "Total active open contracts in BTC (bar width = relative size vs largest strike on that side). Higher OI = stronger market interest and tighter liquidity.", live: () => "Watch extreme OI strikes for support/resistance (PW/CW tags)." },
     col_oi_chg_6h: { title: "6H OI CHANGE (ΔOI 6h)", body: "Dollar change in Open Interest over the past 6 hours. Positive green = fresh positions opening; negative red = traders closing/unwinding.", live: () => "Fresh Call/Put buildup right at a strike confirms conviction." },
     col_vol: { title: "24H VOLUME", body: "Contracts traded over the last 24 hours in BTC. Volume > OI signals active intraday turnover; low volume means thinner fills.", live: () => "Prefer liquid high-volume strikes for market orders." },
@@ -10850,6 +10962,43 @@
     col_strike: { title: "STRIKE PRICE & TAGS", body: "Contract exercise price. Badges mark key levels: MP = Max Pain, CW = Call OI Wall (resistance), PW = Put OI Wall (support).", live: () => "Amber outline marks the ATM strike closest to live Spot." },
   };
 
+  function renderOcInfoView(doc, data) {
+    const viewEl = document.getElementById("ocInfoPopView");
+    if (!viewEl) return;
+    const v = doc && typeof doc.view === "function" ? doc.view(data) : null;
+    if (!v || !v.bias) {
+      viewEl.className = "oc-info-pop-view hidden";
+      viewEl.innerHTML = "";
+      return;
+    }
+    const bias = String(v.bias).toUpperCase();
+    const cls = bias === "BULLISH" ? "view-bullish" : bias === "BEARISH" ? "view-bearish" : "view-sideways";
+    const arrow = bias === "BULLISH" ? "▲" : bias === "BEARISH" ? "▼" : "◆";
+    viewEl.className = `oc-info-pop-view ${cls}`;
+    viewEl.innerHTML = `<span class="oc-view-pill">${arrow} ${bias}</span><span class="oc-view-reason">${_paEsc(v.reason || "")}</span>`;
+  }
+
+  function showOcHoverTip(html, clientX, clientY) {
+    const tip = document.getElementById("ocHoverTip");
+    if (!tip || !html) return;
+    tip.innerHTML = html;
+    tip.classList.remove("hidden");
+    const w = tip.offsetWidth || 230;
+    const h = tip.offsetHeight || 90;
+    let left = clientX + 14;
+    let top = clientY + 14;
+    if (left + w > window.innerWidth - 12) left = clientX - w - 12;
+    if (left < 12) left = 12;
+    if (top + h > window.innerHeight - 12) top = clientY - h - 12;
+    if (top < 12) top = 12;
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }
+
+  function hideOcHoverTip() {
+    document.getElementById("ocHoverTip")?.classList.add("hidden");
+  }
+
   function showOcInfoPopover(key, anchorEl) {
     const doc = OC_INFO_DOCS[key];
     const pop = document.getElementById("ocInfoPopover");
@@ -10860,13 +11009,14 @@
 
     document.getElementById("ocInfoPopTitle").textContent = doc.title;
     document.getElementById("ocInfoPopBody").textContent = doc.body;
+    renderOcInfoView(doc, _ocState.data);
     const liveEl = document.getElementById("ocInfoPopLive");
     liveEl.textContent = doc.live ? (doc.live(_ocState.data) || "") : "";
 
     pop.classList.remove("hidden");
     const rect = anchorEl.getBoundingClientRect();
     const popW = pop.offsetWidth || 300;
-    const popH = pop.offsetHeight || 130;
+    const popH = pop.offsetHeight || 160;
     let left = rect.left + rect.width / 2 - popW / 2;
     let top = rect.bottom + 8;
     if (left + popW > window.innerWidth - 12) left = window.innerWidth - popW - 12;
@@ -10887,6 +11037,7 @@
     if (!_ocState.openInfoKey) return;
     const doc = OC_INFO_DOCS[_ocState.openInfoKey];
     const liveEl = document.getElementById("ocInfoPopLive");
+    if (doc) renderOcInfoView(doc, _ocState.data);
     if (doc && liveEl) {
       liveEl.textContent = doc.live ? (doc.live(_ocState.data) || "") : "";
     }
@@ -10985,11 +11136,83 @@
       document.getElementById("btnOcStageF4")?.addEventListener("click", () => {
         stageSelectedInF4();
       });
+      const ocHead = document.getElementById("ocChainHead");
+      if (ocHead) {
+        const showHdrTip = (e) => {
+          const th = e.target.closest("th[data-oc-tip]");
+          if (!th) return;
+          const doc = OC_INFO_DOCS[th.dataset.ocTip];
+          if (!doc) return;
+          const liveTxt = doc.live ? doc.live(_ocState.data) : "";
+          const html = `<div class="oc-ht-title"><span>${_paEsc(doc.title)}</span></div><div class="oc-ht-note">${_paEsc(doc.body)}</div>${liveTxt ? `<div class="oc-ht-note" style="color:#fde68a; margin-top:4px;">${_paEsc(liveTxt)}</div>` : ""}`;
+          showOcHoverTip(html, e.clientX, e.clientY);
+        };
+        ocHead.addEventListener("mouseover", showHdrTip);
+        ocHead.addEventListener("mousemove", showHdrTip);
+        ocHead.addEventListener("mouseleave", () => hideOcHoverTip());
+      }
+      const bindOcChartHover = (canvasId, key, drawFn, idxFn, htmlFn) => {
+        const c = document.getElementById(canvasId);
+        if (!c) return;
+        c.addEventListener("mousemove", (e) => {
+          const meta = _ocState.chartMeta[key];
+          if (!meta || !meta.pts || !meta.pts.length || !_ocState.data) return;
+          const rect = c.getBoundingClientRect();
+          const ox = e.clientX - rect.left;
+          const idx = idxFn(meta, ox);
+          if (idx == null || idx < 0 || idx >= meta.pts.length) {
+            _ocState.chartHover[key] = null;
+            hideOcHoverTip();
+            drawFn(_ocState.data);
+            return;
+          }
+          _ocState.chartHover[key] = { idx, clientX: e.clientX, clientY: e.clientY };
+          drawFn(_ocState.data);
+          showOcHoverTip(htmlFn(meta.pts[idx], _ocState.data, meta), e.clientX, e.clientY);
+        });
+        c.addEventListener("mouseleave", () => {
+          _ocState.chartHover[key] = null;
+          hideOcHoverTip();
+          if (_ocState.data && _ocState.showCharts) drawFn(_ocState.data);
+        });
+      };
+      bindOcChartHover(
+        "ocChartOi",
+        "oi",
+        drawOcOiChart,
+        (meta, ox) => Math.max(0, Math.min(meta.pts.length - 1, Math.floor((ox - meta.padL) / meta.slotW))),
+        _ocOiHoverHtml
+      );
+      bindOcChartHover(
+        "ocChartSmile",
+        "smile",
+        drawOcSmileChart,
+        (meta, ox) => {
+          const n = meta.pts.length;
+          if (n <= 1) return 0;
+          const t = (ox - meta.padL) / meta.pw;
+          return Math.max(0, Math.min(n - 1, Math.round(t * (n - 1))));
+        },
+        _ocSmileHoverHtml
+      );
+      bindOcChartHover(
+        "ocChartTerm",
+        "term",
+        drawOcTermChart,
+        (meta, ox) => {
+          const n = meta.pts.length;
+          if (n <= 1) return 0;
+          const t = (ox - meta.padL) / meta.pw;
+          return Math.max(0, Math.min(n - 1, Math.round(t * (n - 1))));
+        },
+        _ocTermHoverHtml
+      );
       window.addEventListener("resize", () => {
         if (state.activeView === "chain" && _ocState.showCharts && _ocState.data) {
           drawOcAllCharts(_ocState.data);
         }
         hideOcInfoPopover();
+        hideOcHoverTip();
       });
     }
     _ocState.needsCenterScroll = true;
@@ -11157,16 +11380,16 @@
     const cCols = colsByMode[mode] || colsByMode.full;
     const pCols = [...cCols].reverse();
 
-    // Only rebuild thead when colMode changes so open `i` popovers & hover states never flicker on 1s ticks
+    // Only rebuild thead when colMode changes (clean hover-only headers, zero `i` buttons!)
     const head = document.getElementById("ocChainHead");
     if (head && _ocState.lastHeaderMode !== mode) {
       _ocState.lastHeaderMode = mode;
-      const thHtml = (c) => `<th title="${_paEsc(c.tt)}"><span class="oc-th-inner"><span>${c.lbl}</span><button type="button" class="oc-info-btn" data-oc-info="${c.ik}" title="Info: ${c.lbl}">i</button></span></th>`;
+      const thHtml = (c) => `<th data-oc-tip="${c.ik}"><span>${c.lbl}</span></th>`;
       head.innerHTML = `
         <tr>
-          <th class="oc-hdr-call" colspan="${cCols.length}" title="Call Options (CE) — profit when underlying rises">CALLS (CE)</th>
-          <th class="oc-hdr-strike" rowspan="2" title="Exercise strike price (MP=Max Pain, CW=Call Wall, PW=Put Wall)"><span class="oc-th-inner"><span>STRIKE</span><button type="button" class="oc-info-btn" data-oc-info="col_strike" title="Info: STRIKE">i</button></span></th>
-          <th class="oc-hdr-put" colspan="${pCols.length}" title="Put Options (PE) — profit when underlying falls">PUTS (PE)</th>
+          <th class="oc-hdr-call" colspan="${cCols.length}" data-oc-tip="hdr_calls"><span>CALLS (CE)</span></th>
+          <th class="oc-hdr-strike" rowspan="2" data-oc-tip="col_strike"><span>STRIKE</span></th>
+          <th class="oc-hdr-put" colspan="${pCols.length}" data-oc-tip="hdr_puts"><span>PUTS (PE)</span></th>
         </tr>
         <tr>
           ${cCols.map(thHtml).join("")}
@@ -11361,17 +11584,77 @@
     drawOcTermChart(data);
   }
 
+  function _ocOiHoverHtml(p, data) {
+    const s = data?.summary || {};
+    const spot = Number(s.spot_price || 0);
+    const k = Number(p.strike || 0);
+    const dist = spot > 0 ? ((k - spot) / spot * 100) : 0;
+    const row = (data?.strikes || []).find((r) => Math.abs(r.strike - k) < 1e-6);
+    const cOi = Number(p.call_oi || 0);
+    const pOi = Number(p.put_oi || 0);
+    const cUsd = row?.call?.oi_usd != null ? _ocFmtCompact(row.call.oi_usd) : _ocFmtCompact(cOi * spot);
+    const pUsd = row?.put?.oi_usd != null ? _ocFmtCompact(row.put.oi_usd) : _ocFmtCompact(pOi * spot);
+    const cChg = Number(p.call_oi_chg_6h || 0);
+    const pChg = Number(p.put_oi_chg_6h || 0);
+    const pcr = cOi > 1e-9 ? (pOi / cOi).toFixed(2) : "--";
+    const tags = [...(row?.tags || [])];
+    if (row?.is_atm) tags.unshift("ATM");
+    const bias = pOi > cOi * 1.2 ? "Put Support" : cOi > pOi * 1.2 ? "Call Supply" : "Balanced";
+    const bCls = pOi > cOi * 1.2 ? "green" : cOi > pOi * 1.2 ? "red" : "amber";
+    return `
+      <div class="oc-ht-title"><span>STRIKE $${k.toLocaleString()}</span><span class="oc-ht-tag">${tags.length ? tags.join(" · ") : `${dist >= 0 ? "+" : ""}${dist.toFixed(1)}%`}</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">vs Spot</span><span class="oc-ht-val">${dist >= 0 ? "+" : ""}${dist.toFixed(2)}%</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">Call OI (CE)</span><span class="oc-ht-val red">${cOi.toFixed(2)} BTC (${cUsd})</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">Put OI (PE)</span><span class="oc-ht-val green">${pOi.toFixed(2)} BTC (${pUsd})</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">ΔOI 6h CE / PE</span><span class="oc-ht-val">${cChg >= 0 ? "+" : ""}${_ocFmtCompact(cChg).replace("$", "")} / ${pChg >= 0 ? "+" : ""}${_ocFmtCompact(pChg).replace("$", "")}</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">Strike PCR</span><span class="oc-ht-val ${bCls}">${pcr} · ${bias}</span></div>`;
+  }
+
+  function _ocSmileHoverHtml(p, data) {
+    const s = data?.summary || {};
+    const spot = Number(s.spot_price || 0);
+    const atmIv = s.atm_iv_pct != null ? Number(s.atm_iv_pct) : null;
+    const k = Number(p.strike || 0);
+    const dist = spot > 0 ? ((k - spot) / spot * 100) : 0;
+    const cIv = p.call_iv_pct != null ? Number(p.call_iv_pct) : null;
+    const pIv = p.put_iv_pct != null ? Number(p.put_iv_pct) : null;
+    const skew = cIv != null && pIv != null ? pIv - cIv : null;
+    const avgIv = cIv != null && pIv != null ? 0.5 * (cIv + pIv) : (cIv ?? pIv);
+    const vsAtm = avgIv != null && atmIv != null ? avgIv - atmIv : null;
+    return `
+      <div class="oc-ht-title"><span>STRIKE $${k.toLocaleString()}</span><span class="oc-ht-tag">${dist >= 0 ? "+" : ""}${dist.toFixed(2)}%</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">Call IV%</span><span class="oc-ht-val cyan">${cIv != null ? cIv.toFixed(2) + "%" : "--"}${p.call_delta != null ? ` (Δ ${Number(p.call_delta).toFixed(2)})` : ""}</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">Put IV%</span><span class="oc-ht-val amber">${pIv != null ? pIv.toFixed(2) + "%" : "--"}${p.put_delta != null ? ` (Δ ${Number(p.put_delta).toFixed(2)})` : ""}</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">Put − Call Skew</span><span class="oc-ht-val ${skew > 1.5 ? "red" : skew < -1.5 ? "green" : ""}">${skew != null ? (skew >= 0 ? "+" : "") + skew.toFixed(2) + "%" : "--"}</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">vs ATM IV</span><span class="oc-ht-val">${vsAtm != null ? (vsAtm >= 0 ? "+" : "") + vsAtm.toFixed(2) + "%" : "--"}</span></div>`;
+  }
+
+  function _ocTermHoverHtml(p, _data, meta) {
+    const frontIv = meta?.pts?.[0]?.atm_iv_pct != null ? Number(meta.pts[0].atm_iv_pct) : null;
+    const iv = Number(p.atm_iv_pct || 0);
+    const vsFront = frontIv != null ? iv - frontIv : null;
+    const dteTxt = p.dte_hours < 48 ? `${Number(p.dte_hours).toFixed(1)}h` : `${(Number(p.dte_hours) / 24).toFixed(1)}d`;
+    return `
+      <div class="oc-ht-title"><span>${_paEsc((p.bucket || "EXP").toUpperCase())} · ${_paEsc(p.short_label || "")}</span><span class="oc-ht-tag">${dteTxt}</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">ATM IV%</span><span class="oc-ht-val cyan">${iv.toFixed(2)}%${vsFront != null ? ` (${vsFront >= 0 ? "+" : ""}${vsFront.toFixed(2)}%)` : ""}</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">ATM Strike</span><span class="oc-ht-val">$${Number(p.atm_strike || 0).toLocaleString()}</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">1σ Straddle Move</span><span class="oc-ht-val amber">${p.straddle_pct != null ? "±" + Number(p.straddle_pct).toFixed(2) + "%" : "--"}</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">Total OI</span><span class="oc-ht-val">${_ocFmtCompact(p.total_oi_usd || 0)}</span></div>
+      <div class="oc-ht-row"><span class="oc-ht-lbl">PCR (OI)</span><span class="oc-ht-val">${p.pcr_oi != null ? Number(p.pcr_oi).toFixed(2) : "--"}</span></div>`;
+  }
+
   function drawOcOiChart(data) {
     const pc = _ocPrepCanvas("ocChartOi");
     if (!pc) return;
     const { ctx, w, h } = pc;
     const pts = ((data.charts || {}).oi_profile) || [];
-    if (!pts.length) return;
-    const padL = 32, padR = 8, padT = 8, padB = 18;
+    if (!pts.length) { _ocState.chartMeta.oi = null; return; }
+    const padL = 32, padR = 8, padT = 12, padB = 18;
     const pw = w - padL - padR, ph = h - padT - padB;
     const maxOi = Math.max(1e-6, ...pts.map((p) => Math.max(p.call_oi, p.put_oi)));
     const slotW = pw / pts.length;
     const barW = Math.max(2, slotW * 0.36);
+    _ocState.chartMeta.oi = { pts, padL, padR, padT, pw, ph, slotW };
 
     ctx.strokeStyle = "rgba(148,163,184,0.16)";
     ctx.beginPath();
@@ -11379,14 +11662,26 @@
     ctx.lineTo(padL + pw, padT + ph);
     ctx.stroke();
 
+    const hov = _ocState.chartHover.oi;
     const mp = (data.summary || {}).max_pain_strike;
+    let peakCIdx = 0, peakPIdx = 0;
+    pts.forEach((p, i) => {
+      if (p.call_oi > pts[peakCIdx].call_oi) peakCIdx = i;
+      if (p.put_oi > pts[peakPIdx].put_oi) peakPIdx = i;
+    });
+
     pts.forEach((p, i) => {
       const x0 = padL + i * slotW;
+      const isHov = hov && hov.idx === i;
+      if (isHov) {
+        ctx.fillStyle = "rgba(56,189,248,0.12)";
+        ctx.fillRect(x0, padT, slotW, ph);
+      }
       const ch = (p.call_oi / maxOi) * ph;
       const phh = (p.put_oi / maxOi) * ph;
-      ctx.fillStyle = "rgba(239,68,68,0.85)";
+      ctx.fillStyle = isHov ? "rgba(248,113,113,1)" : "rgba(239,68,68,0.85)";
       ctx.fillRect(x0 + slotW * 0.1, padT + ph - ch, barW, ch);
-      ctx.fillStyle = "rgba(34,197,94,0.85)";
+      ctx.fillStyle = isHov ? "rgba(74,222,128,1)" : "rgba(34,197,94,0.85)";
       ctx.fillRect(x0 + slotW * 0.1 + barW + 1, padT + ph - phh, barW, phh);
       if (mp && Math.abs(p.strike - mp) < 1e-6) {
         ctx.strokeStyle = "#f59e0b";
@@ -11396,8 +11691,28 @@
         ctx.lineTo(x0 + slotW / 2, padT + ph);
         ctx.stroke();
         ctx.setLineDash([]);
+        ctx.fillStyle = "#fbbf24";
+        ctx.font = "bold 8px IBM Plex Mono, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText("MP", x0 + slotW / 2, padT - 2);
       }
     });
+
+    // Always-visible peak CE / PE figures
+    ctx.font = "bold 8.5px IBM Plex Mono, monospace";
+    ctx.textAlign = "center";
+    if (pts[peakCIdx].call_oi > 0) {
+      const cx = padL + peakCIdx * slotW + slotW * 0.1 + barW / 2;
+      const cy = Math.max(8, padT + ph - (pts[peakCIdx].call_oi / maxOi) * ph - 2);
+      ctx.fillStyle = "#fca5a5";
+      ctx.fillText(pts[peakCIdx].call_oi.toFixed(1), cx, cy);
+    }
+    if (pts[peakPIdx].put_oi > 0) {
+      const px = padL + peakPIdx * slotW + slotW * 0.1 + barW + 1 + barW / 2;
+      const py = Math.max(8, padT + ph - (pts[peakPIdx].put_oi / maxOi) * ph - 2);
+      ctx.fillStyle = "#86efac";
+      ctx.fillText(pts[peakPIdx].put_oi.toFixed(1), px, py);
+    }
 
     ctx.fillStyle = "#64748b";
     ctx.font = "10px IBM Plex Mono, monospace";
@@ -11409,6 +11724,10 @@
     for (let i = 0; i < pts.length; i += step) {
       ctx.fillText(Math.round(pts[i].strike / 1000) + "k", padL + (i + 0.5) * slotW, h - 4);
     }
+
+    if (hov && hov.idx >= 0 && hov.idx < pts.length) {
+      showOcHoverTip(_ocOiHoverHtml(pts[hov.idx], data), hov.clientX, hov.clientY);
+    }
   }
 
   function drawOcSmileChart(data) {
@@ -11416,16 +11735,39 @@
     if (!pc) return;
     const { ctx, w, h } = pc;
     const pts = ((data.charts || {}).vol_smile) || [];
-    if (!pts.length) return;
+    if (!pts.length) { _ocState.chartMeta.smile = null; return; }
     const vals = [];
     pts.forEach((p) => { if (p.call_iv_pct != null) vals.push(p.call_iv_pct); if (p.put_iv_pct != null) vals.push(p.put_iv_pct); });
-    if (!vals.length) return;
+    if (!vals.length) { _ocState.chartMeta.smile = null; return; }
     const minV = Math.max(0, Math.min(...vals) - 3);
-    const maxV = Math.max(minV + 5, Math.max(...vals) + 3);
-    const padL = 32, padR = 8, padT = 8, padB = 18;
+    const maxV = Math.max(minV + 5, Math.max(...vals) + 4);
+    const padL = 32, padR = 8, padT = 12, padB = 18;
     const pw = w - padL - padR, ph = h - padT - padB;
     const xAt = (i) => padL + (pts.length <= 1 ? pw / 2 : (i / (pts.length - 1)) * pw);
     const yAt = (v) => padT + ph - ((v - minV) / (maxV - minV)) * ph;
+    _ocState.chartMeta.smile = { pts, padL, padR, padT, pw, ph, xAt, yAt };
+
+    // Dashed ATM reference line + ATM IV figure
+    const atmK = (data.summary || {}).atm_strike;
+    const atmIv = (data.summary || {}).atm_iv_pct;
+    if (atmK) {
+      let atmIdx = 0;
+      pts.forEach((p, i) => { if (Math.abs(p.strike - atmK) < Math.abs(pts[atmIdx].strike - atmK)) atmIdx = i; });
+      const ax = xAt(atmIdx);
+      ctx.strokeStyle = "rgba(148,163,184,0.35)";
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.moveTo(ax, padT);
+      ctx.lineTo(ax, padT + ph);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (atmIv != null) {
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "bold 8.5px IBM Plex Mono, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(`ATM ${Number(atmIv).toFixed(1)}%`, Math.max(padL + 24, Math.min(w - 28, ax)), padT - 2);
+      }
+    }
 
     const plotSeries = (key, color) => {
       ctx.strokeStyle = color;
@@ -11442,6 +11784,32 @@
     };
     plotSeries("call_iv_pct", "#38bdf8");
     plotSeries("put_iv_pct", "#f59e0b");
+
+    const hov = _ocState.chartHover.smile;
+    if (hov && hov.idx >= 0 && hov.idx < pts.length) {
+      const p = pts[hov.idx];
+      const hx = xAt(hov.idx);
+      ctx.strokeStyle = "rgba(56,189,248,0.6)";
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.moveTo(hx, padT);
+      ctx.lineTo(hx, padT + ph);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (p.call_iv_pct != null) {
+        ctx.fillStyle = "#38bdf8";
+        ctx.beginPath();
+        ctx.arc(hx, yAt(p.call_iv_pct), 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (p.put_iv_pct != null) {
+        ctx.fillStyle = "#f59e0b";
+        ctx.beginPath();
+        ctx.arc(hx, yAt(p.put_iv_pct), 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      showOcHoverTip(_ocSmileHoverHtml(p, data), hov.clientX, hov.clientY);
+    }
 
     ctx.fillStyle = "#64748b";
     ctx.font = "10px IBM Plex Mono, monospace";
@@ -11460,14 +11828,27 @@
     if (!pc) return;
     const { ctx, w, h } = pc;
     const pts = (((data.charts || {}).term_structure) || []).filter((p) => p.atm_iv_pct != null);
-    if (!pts.length) return;
+    if (!pts.length) { _ocState.chartMeta.term = null; return; }
     const vals = pts.map((p) => p.atm_iv_pct);
     const minV = Math.max(0, Math.min(...vals) - 4);
-    const maxV = Math.max(minV + 5, Math.max(...vals) + 4);
-    const padL = 32, padR = 10, padT = 10, padB = 18;
+    const maxV = Math.max(minV + 5, Math.max(...vals) + 6);
+    const padL = 32, padR = 12, padT = 13, padB = 18;
     const pw = w - padL - padR, ph = h - padT - padB;
     const xAt = (i) => padL + (pts.length <= 1 ? pw / 2 : (i / (pts.length - 1)) * pw);
     const yAt = (v) => padT + ph - ((v - minV) / (maxV - minV)) * ph;
+    _ocState.chartMeta.term = { pts, padL, padR, padT, pw, ph, xAt, yAt };
+
+    const hov = _ocState.chartHover.term;
+    if (hov && hov.idx >= 0 && hov.idx < pts.length) {
+      const hx = xAt(hov.idx);
+      ctx.strokeStyle = "rgba(56,189,248,0.55)";
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.moveTo(hx, padT);
+      ctx.lineTo(hx, padT + ph);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
     ctx.strokeStyle = "#38bdf8";
     ctx.lineWidth = 2;
@@ -11478,15 +11859,23 @@
     });
     ctx.stroke();
 
+    const lblStep = Math.max(1, Math.ceil(pts.length / 5));
     pts.forEach((p, i) => {
       const x = xAt(i), y = yAt(p.atm_iv_pct);
-      ctx.fillStyle = "#0b111b";
+      const isHov = hov && hov.idx === i;
+      ctx.fillStyle = isHov ? "#38bdf8" : "#0b111b";
       ctx.beginPath();
-      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.arc(x, y, isHov ? 4.5 : 3, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = "#38bdf8";
+      ctx.strokeStyle = isHov ? "#f8fafc" : "#38bdf8";
       ctx.lineWidth = 1.5;
       ctx.stroke();
+      if (isHov || i % lblStep === 0 || i === pts.length - 1) {
+        ctx.fillStyle = isHov ? "#f8fafc" : "#bae6fd";
+        ctx.font = isHov ? "bold 9px IBM Plex Mono, monospace" : "8.5px IBM Plex Mono, monospace";
+        ctx.textAlign = i === 0 ? "left" : (i === pts.length - 1 ? "right" : "center");
+        ctx.fillText(`${Number(p.atm_iv_pct).toFixed(0)}%`, x, Math.max(9, y - 6));
+      }
     });
 
     ctx.fillStyle = "#64748b";
@@ -11499,6 +11888,10 @@
     for (let i = 0; i < pts.length; i += step) {
       const lbl = pts[i].dte_hours < 48 ? `${Math.round(pts[i].dte_hours)}h` : `${Math.round(pts[i].dte_hours / 24)}d`;
       ctx.fillText(lbl, xAt(i), h - 4);
+    }
+
+    if (hov && hov.idx >= 0 && hov.idx < pts.length) {
+      showOcHoverTip(_ocTermHoverHtml(pts[hov.idx], data, _ocState.chartMeta.term), hov.clientX, hov.clientY);
     }
   }
 })();

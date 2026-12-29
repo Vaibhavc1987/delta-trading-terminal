@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261228k" />
+  <link rel="stylesheet" href="/styles.css?v=20261228l" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -1597,8 +1597,12 @@
         <button type="button" class="oc-info-pop-close" id="btnOcInfoClose" title="Close">✕</button>
       </div>
       <div class="oc-info-pop-body" id="ocInfoPopBody"></div>
+      <div class="oc-info-pop-view hidden" id="ocInfoPopView"></div>
       <div class="oc-info-pop-live" id="ocInfoPopLive"></div>
     </div>
+
+    <!-- INSTANT HOVER TOOLTIP FOR CHARTS & OPTION CHAIN HEADERS -->
+    <div class="oc-hover-tip hidden" id="ocHoverTip" role="tooltip"></div>
   </section>
 
   <!-- MODAL: F1 SCANNER PARAMETERS -->
@@ -2754,6 +2758,6 @@
   </div>
 
   <script src="/chart.js?v=20261226c"></script>
-  <script src="/app.js?v=20261228k"></script>
+  <script src="/app.js?v=20261228l"></script>
 </body>
 </html>
