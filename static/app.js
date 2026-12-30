@@ -246,6 +246,9 @@
       priceSource: "bid_ask", // "bid_ask" | "ltp"
       leverage: 100,
       maxLeverage: 200,
+      wingPct: 2,
+      ratioMult: 2,
+      multiLegs: [],
       autoResumeNextSession: true,
       analyticsTab: "pnl",
       runEditPriceSource: "bid_ask",
@@ -5188,6 +5191,10 @@
     if (schedExitChk && document.activeElement !== schedExitChk && cfg.schedule_exit_on_stop !== undefined && cfg.schedule_exit_on_stop !== null) {
       schedExitChk.checked = !!cfg.schedule_exit_on_stop;
     }
+    const schedDaysEl = document.getElementById("optScheduleDays");
+    if (schedDaysEl && document.activeElement !== schedDaysEl && cfg.schedule_days) {
+      schedDaysEl.value = ["all", "weekdays", "weekends"].includes(cfg.schedule_days) ? cfg.schedule_days : "all";
+    }
     renderOptionsScheduleUI(snap);
   }
 
@@ -5236,10 +5243,13 @@
     const eh = document.getElementById("optSchedStopHr")?.value || "01";
     const em = document.getElementById("optSchedStopMin")?.value || "30";
     const eap = document.getElementById("optSchedStopAmPm")?.value || "PM";
+    const daysEl = document.getElementById("optScheduleDays")?.value || "all";
+    const days = ["all", "weekdays", "weekends"].includes(daysEl) ? daysEl : "all";
     return {
       schedule_enabled: enabled,
       schedule_start_time: `${String(sh).padStart(2, "0")}:${String(sm).padStart(2, "0")} ${sap.toUpperCase()}`,
       schedule_stop_time: `${String(eh).padStart(2, "0")}:${String(em).padStart(2, "0")} ${eap.toUpperCase()}`,
+      schedule_days: days,
       schedule_exit_on_stop: exitOnStop,
     };
   }
@@ -5255,7 +5265,7 @@
     return h24 * 60 + mn;
   }
 
-  function evalClientScheduleWindowIST(enabled, startStr, stopStr) {
+  function evalClientScheduleWindowIST(enabled, startStr, stopStr, daysFilter = "all") {
     const nowUtcMs = Date.now();
     const istDate = new Date(nowUtcMs + 5.5 * 3600 * 1000);
     const curH24 = istDate.getUTCHours();
@@ -5265,28 +5275,39 @@
     const curH12 = curH24 % 12 === 0 ? 12 : curH24 % 12;
     const nowIst12h = `${String(curH12).padStart(2, "0")}:${String(curM).padStart(2, "0")} ${curAp} IST`;
 
+    const df = ["all", "weekdays", "weekends"].includes(daysFilter) ? daysFilter : "all";
     const sMins = parse12hToMinsClient(startStr, 30);
     const eMins = parse12hToMinsClient(stopStr, 810);
     let isOvernight = false;
     let durationMins = 1440;
-    let inWindowRaw = true;
+    let timeInWindow = true;
     if (sMins === eMins) {
       isOvernight = false;
       durationMins = 1440;
-      inWindowRaw = true;
+      timeInWindow = true;
     } else if (sMins < eMins) {
       isOvernight = false;
       durationMins = eMins - sMins;
-      inWindowRaw = curMins >= sMins && curMins < eMins;
+      timeInWindow = curMins >= sMins && curMins < eMins;
     } else {
       isOvernight = true;
       durationMins = (1440 - sMins) + eMins;
-      inWindowRaw = curMins >= sMins || curMins < eMins;
+      timeInWindow = curMins >= sMins || curMins < eMins;
     }
+    // JS getUTCDay(): 0=Sun..6=Sat -> map to Python weekday 0=Mon..6=Sun
+    let jsDay = istDate.getUTCDay();
+    if (isOvernight && curMins < eMins) {
+      jsDay = (jsDay + 6) % 7;
+    }
+    const pyWd = (jsDay + 6) % 7;
+    const dayAllowed = df === "all" ? true : df === "weekdays" ? pyWd < 5 : pyWd >= 5;
+    const inWindowRaw = timeInWindow && dayAllowed;
     return {
       enabled: !!enabled,
       start_time: startStr,
       stop_time: stopStr,
+      days: df,
+      day_allowed: dayAllowed,
       now_ist_12h: nowIst12h,
       in_window: !enabled || inWindowRaw,
       in_window_raw: inWindowRaw,
@@ -5300,29 +5321,31 @@
     const badge = document.getElementById("optScheduleBadge");
     const hint = document.getElementById("optScheduleHint");
     const cur = readOptionsScheduleFromUI();
-    const ev = evalClientScheduleWindowIST(cur.schedule_enabled, cur.schedule_start_time, cur.schedule_stop_time);
+    const ev = evalClientScheduleWindowIST(cur.schedule_enabled, cur.schedule_start_time, cur.schedule_stop_time, cur.schedule_days);
     const nowLabel = (snap && snap.schedule && snap.schedule.now_ist_12h) || ev.now_ist_12h;
+    const dayTag = cur.schedule_days === "weekdays" ? "Mon–Fri" : cur.schedule_days === "weekends" ? "Sat–Sun" : "All Days";
     if (box) box.classList.toggle("sched-on", cur.schedule_enabled);
     if (!badge || !hint) return;
     if (!cur.schedule_enabled) {
       badge.textContent = "OFF";
       badge.className = "opt-rule-badge locked";
-      hint.textContent = `OFF · Runs 24/7 — enable to define Start & Stop window (${cur.schedule_start_time} – ${cur.schedule_stop_time} IST · Now ${nowLabel})`;
+      hint.textContent = `OFF · Runs 24/7 — enable for ${cur.schedule_start_time} – ${cur.schedule_stop_time} IST (${dayTag} · Now ${nowLabel})`;
       return;
     }
     const hrs = Math.floor(ev.duration_mins / 60);
     const mins = ev.duration_mins % 60;
     const durTxt = `${hrs}h ${String(mins).padStart(2, "0")}m`;
     const ovTxt = ev.is_overnight ? " · overnight" : "";
-    const stopAct = cur.schedule_exit_on_stop ? "Auto-exits at Stop" : "Holds for TP/SL, pauses new entries";
+    const stopAct = cur.schedule_exit_on_stop ? "Auto-exits at Stop" : "Holds for TP/SL";
     if (ev.in_window_raw) {
       badge.textContent = "IN WINDOW";
       badge.className = "opt-rule-badge ok";
-      hint.innerHTML = `<span class="green">Active ${cur.schedule_start_time} – ${cur.schedule_stop_time} IST (${durTxt}${ovTxt})</span> · Now ${nowLabel} · ${stopAct}`;
+      hint.innerHTML = `<span class="green">Active ${cur.schedule_start_time} – ${cur.schedule_stop_time} IST · ${dayTag} (${durTxt}${ovTxt})</span> · Now ${nowLabel} · ${stopAct}`;
     } else {
       badge.textContent = "OUTSIDE WINDOW";
       badge.className = "opt-rule-badge armed";
-      hint.innerHTML = `<span class="amber">Outside window (${cur.schedule_start_time} – ${cur.schedule_stop_time} IST, ${durTxt}${ovTxt})</span> · Now ${nowLabel} · Waits for ${cur.schedule_start_time} IST`;
+      const why = !ev.day_allowed ? `day filtered (${dayTag})` : `outside hours`;
+      hint.innerHTML = `<span class="amber">Paused — ${why} (${cur.schedule_start_time} – ${cur.schedule_stop_time} IST · ${dayTag})</span> · Now ${nowLabel}`;
     }
   }
 
@@ -5428,15 +5451,23 @@
     }
   }
 
+  const MULTI_LEG_TYPES = ["vertical_call", "vertical_put", "iron_condor", "iron_butterfly", "ratio_call", "ratio_put"];
+
+  function optIsMultiLeg(st) {
+    return MULTI_LEG_TYPES.includes(st);
+  }
+
   function optIsFuture(st) {
     return st === "future";
   }
 
   function optHasCall(st) {
+    if (optIsMultiLeg(st)) return st !== "vertical_put" && st !== "ratio_put";
     return st === "straddle" || st === "strangle" || st === "call";
   }
 
   function optHasPut(st) {
+    if (optIsMultiLeg(st)) return st !== "vertical_call" && st !== "ratio_call";
     return st === "straddle" || st === "strangle" || st === "put";
   }
 
@@ -5445,10 +5476,13 @@
   }
 
   function optLegCount(st) {
+    if (st === "iron_condor" || st === "iron_butterfly") return 4;
+    if (optIsMultiLeg(st)) return 2;
     return optIsSingleLeg(st) ? 1 : 2;
   }
 
   function optSelectValueOf(st, side) {
+    if (optIsMultiLeg(st)) return st;
     if (st === "future") return side === "sell" ? "short_future" : "long_future";
     if (st === "call") return side === "sell" ? "short_call" : "long_call";
     if (st === "put") return side === "sell" ? "short_put" : "long_put";
@@ -5456,6 +5490,12 @@
   }
 
   function optStrategyDisplayName(st, side) {
+    if (st === "vertical_call") return side === "sell" ? "BEAR CALL SPREAD" : "BULL CALL SPREAD";
+    if (st === "vertical_put") return side === "sell" ? "BULL PUT SPREAD" : "BEAR PUT SPREAD";
+    if (st === "iron_condor") return side === "sell" ? "IRON CONDOR" : "LONG IRON CONDOR";
+    if (st === "iron_butterfly") return side === "sell" ? "IRON BUTTERFLY" : "LONG IRON BUTTERFLY";
+    if (st === "ratio_call") return side === "sell" ? `CALL RATIO 1×${state.opt.ratioMult || 2}` : `CALL BACKSPREAD 1×${state.opt.ratioMult || 2}`;
+    if (st === "ratio_put") return side === "sell" ? `PUT RATIO 1×${state.opt.ratioMult || 2}` : `PUT BACKSPREAD 1×${state.opt.ratioMult || 2}`;
     if (st === "future") return side === "sell" ? "SHORT FUTURE" : "LONG FUTURE";
     if (st === "call") return side === "sell" ? "SHORT CALL" : "LONG CALL";
     if (st === "put") return side === "sell" ? "SHORT PUT" : "LONG PUT";
@@ -5463,6 +5503,12 @@
   }
 
   function optDirLabel(side, st = null) {
+    if (st === "vertical_call") return side === "sell" ? "BEAR CALL" : "BULL CALL";
+    if (st === "vertical_put") return side === "sell" ? "BULL PUT" : "BEAR PUT";
+    if (st === "iron_condor") return side === "sell" ? "CREDIT CONDOR" : "DEBIT CONDOR";
+    if (st === "iron_butterfly") return side === "sell" ? "CREDIT FLY" : "DEBIT FLY";
+    if (st === "ratio_call") return side === "sell" ? "CALL RATIO" : "CALL BACKSPRD";
+    if (st === "ratio_put") return side === "sell" ? "PUT RATIO" : "PUT BACKSPRD";
     if (st === "future") return side === "sell" ? "SHORT FUT" : "LONG FUT";
     if (st === "call") return side === "sell" ? "SHORT CALL" : "LONG CALL";
     if (st === "put") return side === "sell" ? "SHORT PUT" : "LONG PUT";
@@ -5489,7 +5535,7 @@
     const cur = Math.max(1, Math.min(maxLev, Math.round(Number(state.opt.leverage || spec.default_leverage || Math.min(100, maxLev)))));
     state.opt.leverage = cur;
 
-    const showLev = state.opt.side === "sell" || isFut;
+    const showLev = state.opt.side === "sell" || isFut || optIsMultiLeg(state.opt.strategyType);
     if (row1) row1.classList.toggle("has-lev", showLev);
     if (levField) levField.classList.toggle("hidden", !showLev);
     if (maxBadge) maxBadge.textContent = `MAX ${maxLev}x`;
@@ -5547,6 +5593,7 @@
   function syncOptionsSelectorPills() {
     const st = state.opt.strategyType || "straddle";
     const isFut = optIsFuture(st);
+    const isMulti = optIsMultiLeg(st);
     const hasC = optHasCall(st);
     const hasP = optHasPut(st);
     const is1L = optIsSingleLeg(st);
@@ -5559,16 +5606,16 @@
     if (bSel && !isFut) bSel.value = state.opt.expiryBucket;
     const oSel = document.getElementById("optOtmSelect");
     if (oSel) {
-      if (isFut) {
+      if (isFut || st === "iron_butterfly") {
         if (oSel.dataset.presetMode !== "fut") {
-          oSel.innerHTML = '<option value="0">PERP (N/A)</option>';
-          oSel.dataset.presetMode = "fut";
+          oSel.innerHTML = st === "iron_butterfly" ? '<option value="0">ATM BODY</option>' : '<option value="0">PERP (N/A)</option>';
+          oSel.dataset.presetMode = st === "iron_butterfly" ? "fly" : "fut";
         }
         oSel.value = "0";
         oSel.disabled = true;
       } else {
         oSel.disabled = false;
-        const modeKey = is1L ? "1l" : "2l";
+        const modeKey = is1L ? "1l" : isMulti ? "ml" : "2l";
         if (oSel.dataset.presetMode !== modeKey) {
           const opts = is1L
             ? [
@@ -5579,6 +5626,15 @@
                 ["2", "2% OTM"],
                 ["3", "3% OTM"],
                 ["5", "5% OTM"],
+                ["custom", "Custom"],
+              ]
+            : isMulti
+            ? [
+                ["0", "ATM Anchor"],
+                ["1", "±1% OTM"],
+                ["2", "±2% OTM"],
+                ["3", "±3% OTM"],
+                ["5", "±5% OTM"],
                 ["custom", "Custom"],
               ]
             : [
@@ -5602,24 +5658,48 @@
       }
     }
     const sideLbl = document.getElementById("optSideLabel");
-    if (sideLbl) sideLbl.textContent = isFut ? "SIDE (1 FUT)" : is1L ? "SIDE (1 LEG)" : "SIDE (2 LEGS)";
+    if (sideLbl) {
+      sideLbl.textContent = isFut ? "SIDE (1 FUT)" : isMulti ? (st === "iron_condor" || st === "iron_butterfly" ? "SIDE (4L)" : "SIDE (DEBIT/CRED)") : is1L ? "SIDE (1 LEG)" : "SIDE (2 LEGS)";
+    }
+    const buyBtn = document.querySelector('[data-opt-side="buy"]');
+    const sellBtn = document.querySelector('[data-opt-side="sell"]');
+    if (buyBtn && sellBtn) {
+      if (isMulti) {
+        if (st === "vertical_call") { buyBtn.textContent = "BULL CALL"; sellBtn.textContent = "BEAR CALL"; }
+        else if (st === "vertical_put") { buyBtn.textContent = "BEAR PUT"; sellBtn.textContent = "BULL PUT"; }
+        else if (st === "ratio_call" || st === "ratio_put") { buyBtn.textContent = "BACKSPREAD"; sellBtn.textContent = "RATIO"; }
+        else { buyBtn.textContent = "LONG"; sellBtn.textContent = "SHORT"; }
+      } else {
+        buyBtn.textContent = "BUY";
+        sellBtn.textContent = "SELL";
+      }
+    }
     document.getElementById("optExpiryRow")?.classList.toggle("hidden", isFut);
+    document.getElementById("optMultiParamsRow")?.classList.toggle("hidden", !isMulti);
+    document.getElementById("optRatioMultField")?.classList.toggle("hidden", !(st === "ratio_call" || st === "ratio_put"));
+    const wpSel = document.getElementById("optWingPctSelect");
+    if (wpSel) wpSel.value = String(state.opt.wingPct || 2);
+    const rmSel = document.getElementById("optRatioMultSelect");
+    if (rmSel) rmSel.value = String(state.opt.ratioMult || 2);
+
     const legsGrid = document.getElementById("optLegsGrid");
     if (legsGrid) {
-      legsGrid.classList.toggle("hidden", isFut);
+      legsGrid.classList.toggle("hidden", isFut || isMulti);
       legsGrid.classList.toggle("single-leg", is1L && !isFut);
     }
-    document.getElementById("optCallField")?.classList.toggle("hidden", !hasC);
-    document.getElementById("optPutField")?.classList.toggle("hidden", !hasP);
+    document.getElementById("optMultiLegsGrid")?.classList.toggle("hidden", !isMulti);
+    document.getElementById("optCallField")?.classList.toggle("hidden", !hasC || isMulti);
+    document.getElementById("optPutField")?.classList.toggle("hidden", !hasP || isMulti);
     document.getElementById("optSpecFutRow")?.classList.toggle("hidden", !isFut);
-    document.getElementById("optSpecCallRow")?.classList.toggle("hidden", !hasC);
-    document.getElementById("optSpecPutRow")?.classList.toggle("hidden", !hasP);
+    document.getElementById("optSpecCallRow")?.classList.toggle("hidden", !hasC || isMulti);
+    document.getElementById("optSpecPutRow")?.classList.toggle("hidden", !hasP || isMulti);
+    document.getElementById("optSpecMultiLegs")?.classList.toggle("hidden", !isMulti);
     const entLbl = document.getElementById("optEntrySpreadLbl");
-    if (entLbl) entLbl.textContent = isFut ? "ENTRY PRICE (0 = IMMEDIATE MKT)" : is1L ? "ENTRY PREMIUM (0 = IMMEDIATE MKT)" : "ENTRY SPREAD (0 = IMMEDIATE MKT)";
+    if (entLbl) entLbl.textContent = isFut ? "ENTRY PRICE (0 = IMMEDIATE MKT)" : isMulti ? "NET SPREAD LIMIT (0 = MKT)" : is1L ? "ENTRY PREMIUM (0 = IMMEDIATE MKT)" : "ENTRY SPREAD (0 = IMMEDIATE MKT)";
     const tpPctOpt = document.querySelector('#optTpMode option[value="pct"]');
     const slPctOpt = document.querySelector('#optSlMode option[value="pct"]');
-    if (tpPctOpt) tpPctOpt.textContent = isFut ? "% of Margin (ROE)" : "% of Combined Cost";
-    if (slPctOpt) slPctOpt.textContent = isFut ? "% of Margin (ROE)" : "% of Combined Cost";
+    if (tpPctOpt) tpPctOpt.textContent = isFut || isMulti ? "% of Margin (ROE)" : "% of Combined Cost";
+    if (slPctOpt) slPctOpt.textContent = isFut || isMulti ? "% of Margin (ROE)" : "% of Combined Cost";
 
     document.querySelectorAll("[data-opt-side]").forEach((b) => {
       b.classList.toggle("active", b.dataset.optSide === state.opt.side);
@@ -5638,6 +5718,8 @@
         if (savedSched.schedule_stop_time) apply12hTimeToSelects("optSchedStop", savedSched.schedule_stop_time);
         const se = document.getElementById("optScheduleExitOnStop");
         if (se && savedSched.schedule_exit_on_stop !== undefined) se.checked = !!savedSched.schedule_exit_on_stop;
+        const sd = document.getElementById("optScheduleDays");
+        if (sd && savedSched.schedule_days) sd.value = ["all", "weekdays", "weekends"].includes(savedSched.schedule_days) ? savedSched.schedule_days : "all";
       }
     } catch (_) {}
     renderOptionsScheduleUI(state.opt.statusSnap);
@@ -5666,21 +5748,23 @@
       if (!cfg || st === "IDLE" || st.startsWith("EXITED_")) return;
       const rawSt = state.opt.strategyType || "straddle";
       const isFut = optIsFuture(rawSt);
-      const stType = isFut ? "future" : optIsSingleLeg(rawSt) ? rawSt : rawSt === "strangle" ? "strangle" : "straddle";
+      const stType = isFut ? "future" : optIsMultiLeg(rawSt) ? rawSt : optIsSingleLeg(rawSt) ? rawSt : rawSt === "strangle" ? "strangle" : "straddle";
       const otm =
-        stType === "straddle" || isFut
+        stType === "straddle" || isFut || stType === "iron_butterfly"
           ? 0
-          : stType === "strangle"
+          : stType === "strangle" || stType === "iron_condor"
           ? Math.max(0.5, Number(state.opt.otmPct || 2))
           : Number(state.opt.otmPct || 0);
       const payload = {
         side: state.opt.side === "sell" ? "sell" : "buy",
         strategy_type: stType,
         otm_pct: otm,
+        wing_pct: Number(state.opt.wingPct || 2),
+        ratio_mult: Number(state.opt.ratioMult || 2),
         expiry_bucket: isFut ? "perp" : (state.opt.expiryBucket || "0dte"),
         underlying: state.opt.underlying || "BTC",
       };
-      if ((payload.side === "sell" || isFut) && state.opt.leverage >= 1) {
+      if ((payload.side === "sell" || isFut || optIsMultiLeg(stType)) && state.opt.leverage >= 1) {
         payload.leverage = Math.max(1, Math.min(state.opt.maxLeverage || 200, Math.round(Number(state.opt.leverage))));
       }
       try {
@@ -5727,6 +5811,26 @@
         state.opt.otmPct = 0;
         syncOptionsSelectorPills();
         updateOptionsSpecAndPreview();
+        syncOptionsBuilderToServer();
+        return;
+      } else if (optIsMultiLeg(val)) {
+        state.opt.strategyType = val;
+        if (val === "iron_condor") {
+          state.opt.side = "sell";
+          state.opt.otmPct = Math.max(1, Number(state.opt.otmPct || 2));
+        } else if (val === "iron_butterfly") {
+          state.opt.side = "sell";
+          state.opt.otmPct = 0;
+        } else if (val === "ratio_call" || val === "ratio_put") {
+          state.opt.side = "sell";
+          if (![0, 1, 2, 3, 5].includes(Number(state.opt.otmPct))) state.opt.otmPct = 0;
+        } else {
+          // vertical_call defaults to bull (buy); vertical_put defaults to bear (buy)
+          state.opt.side = "buy";
+          if (![0, 1, 2, 3, 5].includes(Number(state.opt.otmPct))) state.opt.otmPct = 0;
+        }
+        syncOptionsSelectorPills();
+        applyOptionsOtmPreset(Number(state.opt.otmPct || 0));
         syncOptionsBuilderToServer();
         return;
       } else if (val === "long_call") {
@@ -5777,10 +5881,27 @@
     document.querySelectorAll("[data-opt-side]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.opt.side = btn.dataset.optSide;
+        state.opt.manualStrikePinned = false;
         syncOptionsSelectorPills();
-        updateOptionsSpecAndPreview();
+        if (optIsMultiLeg(state.opt.strategyType)) {
+          applyOptionsOtmPreset(Number(state.opt.otmPct || 0));
+        } else {
+          updateOptionsSpecAndPreview();
+        }
         syncOptionsBuilderToServer();
       });
+    });
+
+    document.getElementById("optWingPctSelect")?.addEventListener("change", (e) => {
+      state.opt.wingPct = Math.max(0.5, Math.min(20, Number(e.target.value || 2)));
+      state.opt.manualStrikePinned = false;
+      applyOptionsOtmPreset(Number(state.opt.otmPct || 0));
+    });
+
+    document.getElementById("optRatioMultSelect")?.addEventListener("change", (e) => {
+      state.opt.ratioMult = Math.max(2, Math.min(3, Math.round(Number(e.target.value || 2))));
+      state.opt.manualStrikePinned = false;
+      applyOptionsOtmPreset(Number(state.opt.otmPct || 0));
     });
 
     document.getElementById("optLevInput")?.addEventListener("input", (e) => {
@@ -6036,10 +6157,55 @@
       "optSchedStopHr",
       "optSchedStopMin",
       "optSchedStopAmPm",
+      "optScheduleDays",
       "optScheduleExitOnStop",
     ].forEach((id) => {
       document.getElementById(id)?.addEventListener("change", () => pushScheduleSettings());
     });
+
+    const applyTimePreset = async (preset) => {
+      const isShort = preset === "short";
+      state.opt.strategyType = "strangle";
+      state.opt.side = isShort ? "sell" : "buy";
+      state.opt.otmPct = 3;
+      state.opt.expiryBucket = "1dte";
+      state.opt.settlementTime = "";
+      state.opt.manualStrikePinned = false;
+      state.opt.leverage = isShort ? 15 : 1;
+      state.opt.autoReenter = false;
+      renderOptionsAutoReenterBtn();
+      const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+      setV("optMaxTranches", 1);
+      setV("optEntrySpread", "");
+      setV("optTpMode", "pct");
+      setV("optTpValue", isShort ? 70 : 200);
+      setV("optSlMode", "pct");
+      setV("optSlValue", isShort ? 50 : 40);
+      const tslChk = document.getElementById("optTslEnabled");
+      if (tslChk) tslChk.checked = !isShort;
+      setV("optTslActivate", 45);
+      setV("optTslTrail", 18);
+      const smChk = document.getElementById("optShortOptMarginRoe");
+      if (smChk && isShort) smChk.checked = false;
+      const scChk = document.getElementById("optScheduleEnabled");
+      if (scChk) scChk.checked = true;
+      apply12hTimeToSelects("optSchedStart", isShort ? "11:00 PM" : "06:00 PM");
+      apply12hTimeToSelects("optSchedStop", isShort ? "12:30 PM" : "10:00 PM");
+      setV("optScheduleDays", isShort ? "all" : "weekdays");
+      const eosChk = document.getElementById("optScheduleExitOnStop");
+      if (eosChk) eosChk.checked = true;
+      syncOptionsSelectorPills();
+      updateOptionsTslHint();
+      await loadOptionsChain(true, true);
+      await pushScheduleSettings();
+      flashChartToast(
+        isShort
+          ? "PRESET: SHORT 1DTE ±3% STRANGLE · 11:00 PM–12:30 PM IST (ALL DAYS) · 15x · TP 70% / SL 50%"
+          : "PRESET: LONG 1DTE ±3% STRANGLE · 06:00 PM–10:00 PM IST (MON–FRI) · TP 200% / SL 40% / TSL +45%/18%"
+      );
+    };
+    document.getElementById("btnOptSchedPresetShort")?.addEventListener("click", () => applyTimePreset("short"));
+    document.getElementById("btnOptSchedPresetLong")?.addEventListener("click", () => applyTimePreset("long"));
 
     document.getElementById("btnOptStart")?.addEventListener("click", () => handleOptionsStartClick());
     document.getElementById("btnOptEditRunningRules")?.addEventListener("click", () => openEditRunningRulesModal());
@@ -6249,6 +6415,51 @@
     }
   }
 
+  function renderMultiLegSelectors(chain) {
+    const grid = document.getElementById("optMultiLegsGrid");
+    if (!grid) return;
+    const legs = state.opt.multiLegs || [];
+    if (!legs.length || !chain || !chain.strikes) {
+      grid.innerHTML = "";
+      return;
+    }
+    const strikes = chain.strikes;
+    grid.innerHTML = legs
+      .map((l, idx) => {
+        const isCall = l.role === "call";
+        const rows = strikes.filter((r) => (isCall ? !!r.call : !!r.put));
+        const optsHtml = rows
+          .map((r) => {
+            const legObj = isCall ? r.call : r.put;
+            const distTag = r.distance_pct >= 0 ? `+${r.distance_pct}%` : `${r.distance_pct}%`;
+            const px = l.side === "buy" ? (legObj.ask || legObj.mark || 0) : (legObj.bid || legObj.mark || 0);
+            const sel = legObj.symbol === l.symbol ? " selected" : "";
+            return `<option value="${legObj.symbol}" data-strike="${r.strike}"${sel}>${r.strike} ${isCall ? "CE" : "PE"} (${distTag}) · ${fmtPx(px)}</option>`;
+          })
+          .join("");
+        const sideCls = l.side === "buy" ? "buy" : "sell";
+        const qTag = l.qty_mult > 1 ? `${l.side.toUpperCase()} ${l.qty_mult}×` : `${l.side.toUpperCase()} 1×`;
+        return `<div class="p-field opt-compact-field opt-multi-leg-field">
+          <label><span class="opt-leg-side-pill ${sideCls}">${qTag}</span> ${l.label}</label>
+          <select data-ml-idx="${idx}">${optsHtml}</select>
+        </div>`;
+      })
+      .join("");
+    grid.querySelectorAll("select[data-ml-idx]").forEach((sel) => {
+      sel.addEventListener("change", (e) => {
+        const i = Number(e.target.dataset.mlIdx);
+        const leg = state.opt.multiLegs[i];
+        if (!leg) return;
+        const opt = e.target.selectedOptions?.[0];
+        leg.symbol = e.target.value;
+        leg.strike = Number(opt?.dataset?.strike || leg.strike || 0);
+        state.opt.manualStrikePinned = true;
+        syncOptionsSelectorPills();
+        updateOptionsSpecAndPreview();
+      });
+    });
+  }
+
   function applyOptionsOtmPreset(otmPct) {
     const chain = state.opt.chain;
     if (!chain || !chain.strikes || !chain.strikes.length) return;
@@ -6257,10 +6468,124 @@
     const callTarget = spot * (1 + Number(otmPct || 0) / 100);
     const putTarget = spot * (1 - Number(otmPct || 0) / 100);
 
-    const callRows = chain.strikes.filter((r) => !!r.call);
-    const putRows = chain.strikes.filter((r) => !!r.put);
+    const callRows = chain.strikes.filter((r) => !!r.call).sort((a, b) => a.strike - b.strike);
+    const putRows = chain.strikes.filter((r) => !!r.put).sort((a, b) => a.strike - b.strike);
     const cSel = document.getElementById("optCallSelect");
     const pSel = document.getElementById("optPutSelect");
+
+    if (optIsMultiLeg(st)) {
+      const wingPct = Math.max(0.5, Number(state.opt.wingPct || 2));
+      const ratioMult = Math.max(2, Math.min(3, Math.round(Number(state.opt.ratioMult || 2))));
+      const sd = state.opt.side === "sell" ? "sell" : "buy";
+      const pickNearest = (rows, target) => rows.reduce((best, r) => (Math.abs(r.strike - target) < Math.abs(best.strike - target) ? r : best), rows[0]);
+      const pickHigherCall = (target, minK) => {
+        const cands = callRows.filter((r) => r.strike > minK + 1e-6);
+        return cands.length ? pickNearest(cands, target) : null;
+      };
+      const pickLowerPut = (target, maxK) => {
+        const cands = putRows.filter((r) => r.strike < maxK - 1e-6);
+        return cands.length ? pickNearest(cands, target) : null;
+      };
+      const bothRows = chain.strikes.filter((r) => r.call && r.put).sort((a, b) => a.strike - b.strike);
+      let built = [];
+      if (st === "vertical_call" && callRows.length >= 2) {
+        const cNear = pickNearest(callRows, callTarget);
+        const cFar = pickHigherCall(spot * (1 + (Number(otmPct || 0) + wingPct) / 100), cNear.strike);
+        if (cNear && cFar) {
+          built = sd === "buy"
+            ? [
+                { id: "c_long", role: "call", label: "LONG CE", symbol: cNear.call.symbol, strike: cNear.strike, side: "buy", qty_mult: 1 },
+                { id: "c_short", role: "call", label: "SHORT CE", symbol: cFar.call.symbol, strike: cFar.strike, side: "sell", qty_mult: 1 },
+              ]
+            : [
+                { id: "c_short", role: "call", label: "SHORT CE", symbol: cNear.call.symbol, strike: cNear.strike, side: "sell", qty_mult: 1 },
+                { id: "c_long", role: "call", label: "CE WING", symbol: cFar.call.symbol, strike: cFar.strike, side: "buy", qty_mult: 1 },
+              ];
+        }
+      } else if (st === "vertical_put" && putRows.length >= 2) {
+        const pNear = pickNearest(putRows, putTarget);
+        const pFar = pickLowerPut(spot * (1 - (Number(otmPct || 0) + wingPct) / 100), pNear.strike);
+        if (pNear && pFar) {
+          built = sd === "buy"
+            ? [
+                { id: "p_long", role: "put", label: "LONG PE", symbol: pNear.put.symbol, strike: pNear.strike, side: "buy", qty_mult: 1 },
+                { id: "p_short", role: "put", label: "SHORT PE", symbol: pFar.put.symbol, strike: pFar.strike, side: "sell", qty_mult: 1 },
+              ]
+            : [
+                { id: "p_short", role: "put", label: "SHORT PE", symbol: pNear.put.symbol, strike: pNear.strike, side: "sell", qty_mult: 1 },
+                { id: "p_long", role: "put", label: "PE WING", symbol: pFar.put.symbol, strike: pFar.strike, side: "buy", qty_mult: 1 },
+              ];
+        }
+      } else if (st === "iron_condor" && callRows.length >= 2 && putRows.length >= 2) {
+        const inPct = Math.max(1, Number(otmPct || 2));
+        let cIn = pickNearest(callRows, spot * (1 + inPct / 100));
+        let pIn = pickNearest(putRows, spot * (1 - inPct / 100));
+        if (cIn.strike <= pIn.strike) {
+          const hiC = callRows.filter((r) => r.strike > spot);
+          const loP = putRows.filter((r) => r.strike < spot);
+          if (hiC.length) cIn = hiC[0];
+          if (loP.length) pIn = loP[loP.length - 1];
+        }
+        const cOut = pickHigherCall(spot * (1 + (inPct + wingPct) / 100), cIn.strike);
+        const pOut = pickLowerPut(spot * (1 - (inPct + wingPct) / 100), pIn.strike);
+        const bodySide = sd === "sell" ? "sell" : "buy";
+        const wingSide = bodySide === "sell" ? "buy" : "sell";
+        if (pOut && pIn && cIn && cOut) {
+          built = [
+            { id: "p_wing", role: "put", label: "PE WING", symbol: pOut.put.symbol, strike: pOut.strike, side: wingSide, qty_mult: 1 },
+            { id: "p_body", role: "put", label: "PE BODY", symbol: pIn.put.symbol, strike: pIn.strike, side: bodySide, qty_mult: 1 },
+            { id: "c_body", role: "call", label: "CE BODY", symbol: cIn.call.symbol, strike: cIn.strike, side: bodySide, qty_mult: 1 },
+            { id: "c_wing", role: "call", label: "CE WING", symbol: cOut.call.symbol, strike: cOut.strike, side: wingSide, qty_mult: 1 },
+          ];
+        }
+      } else if (st === "iron_butterfly" && bothRows.length >= 1 && callRows.length >= 2 && putRows.length >= 2) {
+        const atm = pickNearest(bothRows, spot);
+        const cOut = pickHigherCall(atm.strike * (1 + wingPct / 100), atm.strike);
+        const pOut = pickLowerPut(atm.strike * (1 - wingPct / 100), atm.strike);
+        const bodySide = sd === "sell" ? "sell" : "buy";
+        const wingSide = bodySide === "sell" ? "buy" : "sell";
+        if (pOut && atm && cOut) {
+          built = [
+            { id: "p_wing", role: "put", label: "PE WING", symbol: pOut.put.symbol, strike: pOut.strike, side: wingSide, qty_mult: 1 },
+            { id: "p_body", role: "put", label: "ATM PE", symbol: atm.put.symbol, strike: atm.strike, side: bodySide, qty_mult: 1 },
+            { id: "c_body", role: "call", label: "ATM CE", symbol: atm.call.symbol, strike: atm.strike, side: bodySide, qty_mult: 1 },
+            { id: "c_wing", role: "call", label: "CE WING", symbol: cOut.call.symbol, strike: cOut.strike, side: wingSide, qty_mult: 1 },
+          ];
+        }
+      } else if (st === "ratio_call" && callRows.length >= 2) {
+        const cNear = pickNearest(callRows, callTarget);
+        const cFar = pickHigherCall(spot * (1 + (Number(otmPct || 0) + wingPct) / 100), cNear.strike);
+        if (cNear && cFar) {
+          built = sd === "sell"
+            ? [
+                { id: "c_near", role: "call", label: "NEAR CE", symbol: cNear.call.symbol, strike: cNear.strike, side: "buy", qty_mult: 1 },
+                { id: "c_far", role: "call", label: "FAR CE", symbol: cFar.call.symbol, strike: cFar.strike, side: "sell", qty_mult: ratioMult },
+              ]
+            : [
+                { id: "c_near", role: "call", label: "NEAR CE", symbol: cNear.call.symbol, strike: cNear.strike, side: "sell", qty_mult: 1 },
+                { id: "c_far", role: "call", label: "FAR CE", symbol: cFar.call.symbol, strike: cFar.strike, side: "buy", qty_mult: ratioMult },
+              ];
+        }
+      } else if (st === "ratio_put" && putRows.length >= 2) {
+        const pNear = pickNearest(putRows, putTarget);
+        const pFar = pickLowerPut(spot * (1 - (Number(otmPct || 0) + wingPct) / 100), pNear.strike);
+        if (pNear && pFar) {
+          built = sd === "sell"
+            ? [
+                { id: "p_near", role: "put", label: "NEAR PE", symbol: pNear.put.symbol, strike: pNear.strike, side: "buy", qty_mult: 1 },
+                { id: "p_far", role: "put", label: "FAR PE", symbol: pFar.put.symbol, strike: pFar.strike, side: "sell", qty_mult: ratioMult },
+              ]
+            : [
+                { id: "p_near", role: "put", label: "NEAR PE", symbol: pNear.put.symbol, strike: pNear.strike, side: "sell", qty_mult: 1 },
+                { id: "p_far", role: "put", label: "FAR PE", symbol: pFar.put.symbol, strike: pFar.strike, side: "buy", qty_mult: ratioMult },
+              ];
+        }
+      }
+      state.opt.multiLegs = built;
+      renderMultiLegSelectors(chain);
+      updateOptionsSpecAndPreview();
+      return;
+    }
 
     if (st === "call") {
       if (!callRows.length) return;
@@ -6370,6 +6695,51 @@
       return b > 0 ? b : ltp || m || a;
     };
 
+    if (optIsMultiLeg(st)) {
+      const spec = chain?.contract_spec || {};
+      const cv = Number(spec.contract_value || (state.opt.underlying === "ETH" ? 0.01 : 0.001));
+      const tick = Number(spec.tick_size || 0.1);
+      const spot = Number(chain?.spot_price || 0);
+      const maxLev = Math.max(1, Math.min(200, Math.round(Number(spec.max_leverage || state.opt.maxLeverage || 100))));
+      const lev = Math.max(1, Math.min(maxLev, Math.round(Number(state.opt.leverage || spec.default_leverage || Math.min(100, maxLev)))));
+      const orient = state.opt.side === "buy" ? 1 : -1;
+      const takerRate = Math.max(Number(spec.taker_commission_rate || 0), 0.00015) * 2;
+      let combEntry = 0;
+      let combExit = 0;
+      let combMark = 0;
+      let costPerLot = 0;
+      let estFeePerLot = 0;
+      const enrichedLegs = (state.opt.multiLegs || []).map((l) => {
+        const row = strikes.find((r) => (l.role === "call" ? r.call?.symbol === l.symbol : r.put?.symbol === l.symbol));
+        const obj = row ? (l.role === "call" ? row.call : row.put) : null;
+        const ePx = resolvePx(obj, l.side, ps);
+        const xPx = resolvePx(obj, l.side === "buy" ? "sell" : "buy", ps);
+        const mPx = Number(obj?.mark || obj?.close || ePx || 0);
+        const sgn = l.side === "buy" ? 1 : -1;
+        const qm = Math.max(1, Number(l.qty_mult || 1));
+        combEntry += orient * sgn * qm * ePx;
+        combExit += orient * sgn * qm * xPx;
+        combMark += orient * sgn * qm * mPx;
+        if (l.side === "buy") {
+          costPerLot += qm * ePx * cv;
+        } else {
+          costPerLot += qm * ((spot * cv) / lev + ePx * cv);
+        }
+        if (ePx > 0) {
+          const prem = ePx * cv;
+          estFeePerLot += qm * Math.min(takerRate * spot * cv, 0.2 * prem) * 1.18;
+        }
+        return { ...l, obj, entryPx: ePx, exitPx: xPx, markPx: mPx, bid: Number(obj?.bid || 0), ask: Number(obj?.ask || 0), ltp: Number(obj?.close || mPx), greeks: obj?.greeks || {} };
+      });
+      const reqPerLot = costPerLot * 1.02 + estFeePerLot;
+      return {
+        future: null, call: null, put: null, spec, cv, tick,
+        cPx: 0, pPx: 0, cExitPx: 0, pExitPx: 0, fPx: 0, fExitPx: 0,
+        combEntry, combExit, combMark, costPerLot, estFeePerLot, reqPerLot, spot, ps, lev, maxLev,
+        hasCall: optHasCall(st), hasPut: optHasPut(st), isFuture: false, isMultiLeg: true, multiLegs: enrichedLegs, legCount: enrichedLegs.length,
+      };
+    }
+
     if (isFut) {
       const fut = chain?.future || null;
       const cv = Number(fut?.contract_value || (state.opt.underlying === "ETH" ? 0.01 : 0.001));
@@ -6446,6 +6816,51 @@
 
     const entTag = ps === "ltp" ? "LTP" : state.opt.side === "buy" ? "ASK" : "BID";
     const extTag = ps === "ltp" ? "LTP" : state.opt.side === "buy" ? "BID" : "ASK";
+
+    if (legs.isMultiLeg) {
+      const mlBox = document.getElementById("optSpecMultiLegs");
+      if (mlBox) {
+        mlBox.innerHTML = (legs.multiLegs || [])
+          .map((l) => {
+            const sideCls = l.side === "buy" ? "buy" : "sell";
+            const qTag = `${l.side === "buy" ? "+" : "-"}${l.qty_mult}`;
+            return `<div class="opt-spec-multileg-row">
+              <span class="opt-leg-side-pill ${sideCls}">${qTag}</span>
+              <strong>${l.symbol}</strong>
+              <span class="opt-spec-px">B:${fmtPx(l.bid)} / A:${fmtPx(l.ask)} / LTP:${fmtPx(l.ltp)}</span>
+            </div>`;
+          })
+          .join("");
+      }
+      if (elDirBadge) elDirBadge.innerHTML = optDirBadgeHtml(state.opt.side, state.opt.strategyType);
+      if (elCombLbl) elCombLbl.textContent = state.opt.side === "sell" ? "NET CREDIT / EXIT" : "NET DEBIT / EXIT";
+      if (elComb) {
+        elComb.textContent = (legs.multiLegs || []).length ? `${combEntry >= 0 ? "+" : "-"}$${Math.abs(combEntry).toFixed(2)} / ${combExit >= 0 ? "+" : "-"}$${Math.abs(combExit).toFixed(2)}` : "--";
+      }
+      if (elCostLbl) elCostLbl.textContent = `1 LOT MARGIN (${lev}x)`;
+      if (elCost) elCost.textContent = costPerLot > 0 ? `$${costPerLot.toFixed(4)}` : "--";
+      if (elMeta) {
+        const syncTag = state.opt.lastChainSyncTime ? ` · Synced ${state.opt.lastChainSyncTime}` : "";
+        elMeta.textContent = `CV: ${cv} ${state.opt.underlying} · ${legCount} Legs · BUY legs first · Short Lev: ${lev}x (Max ${maxLev}x) · No spread offset${syncTag}`;
+      }
+      const nTranches = Math.max(1, Math.min(10, Math.round(Number(document.getElementById("optMaxTranches")?.value || 3))));
+      const stepPct = Math.max(0.1, Math.min(90, Number(document.getElementById("optLadderStepPct")?.value || 10)));
+      const avail = Number(state.opt.availBalance || state.balanceSummary?.available_balance || 0);
+      const t1Budget = avail / nTranches;
+      const reqPerLot = Number(legs.reqPerLot || costPerLot || 0);
+      const estFeePerLot = Number(legs.estFeePerLot || 0);
+      const t1Lots = reqPerLot > 0 ? Math.floor(t1Budget / reqPerLot) : 0;
+      const previewEl = document.getElementById("optAllocPreview");
+      if (previewEl) {
+        const schedTxt = nTranches > 1 ? `Avail/${nTranches}→/1 · Step ${stepPct}%` : "Single entry (Avail/1)";
+        previewEl.innerHTML = `<div>T1 Budget: <strong class="cyan">$${t1Budget.toFixed(2)}</strong> (~<strong>${t1Lots.toLocaleString()}</strong> lot${t1Lots === 1 ? "" : "s"} @ $${reqPerLot.toFixed(4)} incl. ${legCount}-leg fee/GST $${estFeePerLot.toFixed(4)}) · ${schedTxt}</div>`;
+      }
+      updateOptionsTslHint();
+      if (!document.getElementById("modalOptAnalytics")?.classList.contains("hidden")) {
+        renderOptionsAnalyticsModal();
+      }
+      return;
+    }
 
     if (elFutSym) elFutSym.textContent = future ? future.symbol : `${state.opt.underlying}USD`;
     if (elFutPx) {
@@ -6614,6 +7029,73 @@
     if (isActive) {
       const st = cfg.strategy_type || "straddle";
       const isFuture = optIsFuture(st);
+      const isMulti = optIsMultiLeg(st) && Array.isArray(cfg.legs) && cfg.legs.length >= 2;
+      if (isMulti) {
+        const cv = Number(cfg.contract_value || 0.001);
+        const lots = Math.max(1, totalLots);
+        const avgEntry = Number(m.avg_combined_entry || q.combined_entry_px || 0);
+        const spot = Number(q.spot_price || state.opt.chain?.spot_price || cfg.legs[0]?.strike || 0);
+        const trs = Array.isArray(m.tranches) ? m.tranches : [];
+        const qById = {};
+        for (const lq of (q.legs || [])) qById[lq.id] = lq;
+        const gById = {};
+        for (const gl of (m.greeks?.legs || [])) gById[gl.id] = gl;
+        const mLegs = cfg.legs.map((l) => {
+          const lq = qById[l.id] || {};
+          const gl = gById[l.id] || lq.greeks || {};
+          let num = 0, den = 0;
+          for (const t of trs) {
+            const tl = (t.legs || []).find((x) => x.id === l.id);
+            if (tl) { num += Number(t.lots || 0) * Number(tl.fill_px || 0); den += Number(t.lots || 0); }
+          }
+          const avgFill = den > 0 ? num / den : Number(lq.entry_px || 0);
+          return {
+            id: l.id,
+            role: l.role,
+            label: l.label,
+            symbol: l.symbol,
+            strike: Number(l.strike || parseStrikeFromSymbol(l.symbol) || 0),
+            side: l.side,
+            qty_mult: Math.max(1, Number(l.qty_mult || 1)),
+            entryPx: avgFill,
+            exitPx: Number(lq.exit_px || lq.mark || avgFill),
+            markPx: Number(lq.mark || lq.ltp || avgFill),
+            greeks: gl,
+          };
+        });
+        const lev = Math.max(1, Number(cfg.leverage || state.opt.leverage || 100));
+        return {
+          isPreview: false,
+          isFuture: false,
+          isMultiLeg: true,
+          hasCall: mLegs.some((l) => l.role === "call"),
+          hasPut: mLegs.some((l) => l.role === "put"),
+          isSingleLeg: false,
+          legs: mLegs,
+          titleTag: `ACTIVE POSITION (CYCLE #${snap.cycle_no || 1})`,
+          mode: cfg.mode || "paper",
+          side: cfg.side || "buy",
+          leverage: lev,
+          strategyType: st,
+          underlying: cfg.underlying || "BTC",
+          expiryBucket: cfg.expiry_bucket || "",
+          settlementTime: cfg.settlement_time || "",
+          cv,
+          lots,
+          scale: lots * cv,
+          avgEntry,
+          liveComb: Number(m.live_combined_px || 0),
+          premiumUsd: lots * avgEntry * cv,
+          marginUsd: Number(m.total_margin_usd || m.total_entry_cost || 0),
+          totalCost: Number(m.total_margin_usd || m.total_entry_cost || 0),
+          feeAdjustActive: !!(m.fee_adjust_active ?? cfg?.fee_adjust_pnl ?? false),
+          shortOptMarginRoeActive: true,
+          estRtFeeUsd: Number(m.est_rt_fee_usd || 0),
+          spot,
+          exitBasis: m.exit_px_basis || "EXIT",
+          greeks: { available: !!(m.greeks?.available) },
+        };
+      }
       const hasCall = optHasCall(st);
       const hasPut = optHasPut(st);
       const isSingleLeg = optIsSingleLeg(st);
@@ -6705,6 +7187,55 @@
     const legs = getSelectedOptionLegs();
     const st = state.opt.strategyType || "straddle";
     const isFuture = optIsFuture(st);
+    if (optIsMultiLeg(st) && legs.isMultiLeg && (legs.multiLegs || []).length >= 2) {
+      const nTranches = Math.max(1, Math.min(10, Math.round(Number(document.getElementById("optMaxTranches")?.value || 3))));
+      const avail = Number(state.opt.availBalance || state.balanceSummary?.available_balance || 0);
+      const t1Lots = legs.costPerLot > 0 ? Math.max(1, Math.floor(((avail / nTranches) * 0.99) / legs.costPerLot)) : 1;
+      const mLegs = legs.multiLegs.map((l) => ({
+        id: l.id,
+        role: l.role,
+        label: l.label,
+        symbol: l.symbol,
+        strike: Number(l.strike || parseStrikeFromSymbol(l.symbol) || 0),
+        side: l.side,
+        qty_mult: Math.max(1, Number(l.qty_mult || 1)),
+        entryPx: Number(l.entryPx || 0),
+        exitPx: Number(l.exitPx || l.entryPx || 0),
+        markPx: Number(l.markPx || l.entryPx || 0),
+        greeks: l.greeks || {},
+      }));
+      return {
+        isPreview: true,
+        isFuture: false,
+        isMultiLeg: true,
+        hasCall: mLegs.some((l) => l.role === "call"),
+        hasPut: mLegs.some((l) => l.role === "put"),
+        isSingleLeg: false,
+        legs: mLegs,
+        titleTag: "PRE-ENTRY PREVIEW (T1 ESTIMATE)",
+        mode: state.execMode,
+        side: state.opt.side || "buy",
+        leverage: Math.max(1, Number(legs.lev || state.opt.leverage || 100)),
+        strategyType: st,
+        underlying: state.opt.underlying || "BTC",
+        expiryBucket: state.opt.expiryBucket || "",
+        settlementTime: state.opt.settlementTime || legs.spec?.settlement_time || "",
+        cv: legs.cv,
+        lots: t1Lots,
+        scale: t1Lots * legs.cv,
+        avgEntry: Number(legs.combEntry || 0),
+        liveComb: Number(legs.combExit || legs.combEntry || 0),
+        premiumUsd: t1Lots * Number(legs.combEntry || 0) * legs.cv,
+        marginUsd: t1Lots * Number(legs.costPerLot || 0),
+        totalCost: t1Lots * Number(legs.costPerLot || 0),
+        feeAdjustActive: false,
+        shortOptMarginRoeActive: true,
+        estRtFeeUsd: 0,
+        spot: Number(legs.spot || mLegs[0]?.strike || 0),
+        exitBasis: legs.ps === "ltp" ? "LTP" : "EXIT",
+        greeks: { available: mLegs.every((l) => l.greeks && l.greeks.delta !== undefined && l.greeks.delta !== null) },
+      };
+    }
     const hasCall = optHasCall(st);
     const hasPut = optHasPut(st);
     const isSingleLeg = optIsSingleLeg(st);
@@ -6819,6 +7350,168 @@
     const ivEl = document.getElementById("optAnIv");
 
     const { callStrike, putStrike, avgEntry, spot, side, scale, totalCost, lots, underlying, hasCall, hasPut, isSingleLeg, isFuture, leverage } = model;
+
+    if (model.isMultiLeg && Array.isArray(model.legs) && model.legs.length >= 2) {
+      let dteHours = 0;
+      let dteText = "--";
+      if (model.settlementTime) {
+        const expMs = Date.parse(model.settlementTime);
+        if (isFinite(expMs)) {
+          dteHours = Math.max(0, (expMs - Date.now()) / 3600000);
+          dteText = dteHours >= 48 ? `${Math.floor(dteHours / 24)}d ${Math.round(dteHours % 24)}h` : `${dteHours.toFixed(1)}h`;
+        }
+      }
+      const dteYears = Math.max(1 / 525600, dteHours / 8760);
+      model.dteYears = dteYears;
+      const refSpot = spot > 0 ? spot : model.legs[0].strike;
+      // Exact net cashflow per 1 unit at entry (+ = credit received, - = debit paid)
+      const netCash0 = model.legs.reduce((acc, l) => acc + (l.side === "sell" ? 1 : -1) * l.qty_mult * l.entryPx, 0);
+      const mlExpiryPnl = (S) =>
+        (netCash0 + model.legs.reduce((acc, l) => {
+          const intr = l.role === "call" ? Math.max(0, S - l.strike) : Math.max(0, l.strike - S);
+          return acc + (l.side === "buy" ? 1 : -1) * l.qty_mult * intr;
+        }, 0)) * scale;
+      // Compute exact IVs per leg
+      const legIvs = model.legs.map((l) => inferImpliedVol(refSpot, l.strike, dteYears, l.markPx || l.entryPx, l.role === "call"));
+      model.legIvs = legIvs;
+      const avgIv = legIvs.reduce((a, b) => a + b, 0) / legIvs.length;
+      const mlT0Pnl = (S) =>
+        (netCash0 + model.legs.reduce((acc, l, idx) => {
+          const val = bsOptionPrice(S, l.strike, dteYears, legIvs[idx], l.role === "call");
+          return acc + (l.side === "buy" ? 1 : -1) * l.qty_mult * val;
+        }, 0)) * scale;
+      model.mlExpiryPnl = mlExpiryPnl;
+      model.mlT0Pnl = mlT0Pnl;
+      // Kink points: 0, sorted unique strikes, far upper bound -> exact Max Profit / Max Loss / Breakevens
+      const kinks = Array.from(new Set([0, ...model.legs.map((l) => l.strike).filter((k) => k > 0), Math.max(refSpot * 5, ...model.legs.map((l) => l.strike * 3))])).sort((a, b) => a - b);
+      const upperSlope = model.legs.reduce((acc, l) => acc + (l.role === "call" ? (l.side === "buy" ? 1 : -1) * l.qty_mult : 0), 0);
+      let minPnl = Infinity, maxPnl = -Infinity;
+      const bes = [];
+      for (let i = 0; i < kinks.length; i++) {
+        const p = mlExpiryPnl(kinks[i]);
+        if (p < minPnl) minPnl = p;
+        if (p > maxPnl) maxPnl = p;
+        if (i > 0) {
+          const p0 = mlExpiryPnl(kinks[i - 1]);
+          if ((p0 < 0 && p > 0) || (p0 > 0 && p < 0)) {
+            const frac = -p0 / (p - p0);
+            bes.push(kinks[i - 1] + frac * (kinks[i] - kinks[i - 1]));
+          }
+        }
+      }
+      model.bes = bes;
+      // Exact Log-Normal PoP over all positive-payoff intervals
+      let popVal = 0;
+      if (refSpot > 0 && avgIv > 0 && dteYears > 0) {
+        const volSqrtT = avgIv * Math.sqrt(dteYears);
+        const cdfLog = (sVal) => (sVal <= 0 ? 0 : normCdf((Math.log(sVal / refSpot) + 0.5 * avgIv * avgIv * dteYears) / volSqrtT));
+        const pts = Array.from(new Set([0, ...kinks, ...bes])).sort((a, b) => a - b);
+        for (let i = 1; i < pts.length; i++) {
+          const mid = 0.5 * (pts[i - 1] + pts[i]);
+          if (mlExpiryPnl(mid) > 0) {
+            popVal += cdfLog(pts[i]) - cdfLog(pts[i - 1]);
+          }
+        }
+      }
+      const popPct = Math.max(0, Math.min(99.9, popVal * 100));
+      const fmtS = (v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+      const legsStr = model.legs
+        .map((l) => `<span class="${l.side === "buy" ? "green" : "red"}"><strong>${l.side === "buy" ? "+" : "-"}${l.qty_mult}</strong> ${l.symbol}</span>`)
+        .join(" ");
+      if (subEl) {
+        subEl.innerHTML =
+          `<span>${optDirBadgeHtml(side, model.strategyType)} <strong class="amber">${model.titleTag}</strong> · ${model.mode.toUpperCase()} · ${legsStr} · ${leverage}x</span>` +
+          `<span>SPOT: <strong class="amber">$${spot.toLocaleString(undefined, { maximumFractionDigits: 1 })}</strong> · NET ${side === "sell" ? "CREDIT" : "DEBIT"}: <strong>${avgEntry >= 0 ? "+" : "-"}$${Math.abs(avgEntry).toFixed(2)}</strong> · ${lots} LOT${lots === 1 ? "" : "S"}</span>`;
+      }
+      const beLowElLbl = document.getElementById("optAnBeLowLbl");
+      const beHighElLbl = document.getElementById("optAnBeHighLbl");
+      const beRngLbl = document.getElementById("optAnBeRangeLbl");
+      const ivLbl = document.getElementById("optAnIvLbl");
+      if (beLowElLbl) beLowElLbl.textContent = bes.length > 1 ? "LOWER BREAKEVEN" : "BREAKEVEN";
+      if (beHighElLbl) beHighElLbl.textContent = bes.length > 1 ? "UPPER BREAKEVEN" : "SECOND BE";
+      if (beRngLbl) beRngLbl.textContent = bes.length > 1 ? "PROFIT ZONE" : "MARGIN BASIS";
+      if (ivLbl) ivLbl.textContent = "IMPLIED VOL (AVG)";
+      if (beLowEl) beLowEl.textContent = bes.length ? `$${bes[0].toLocaleString(undefined, { maximumFractionDigits: 0 })} (${fmtS(((bes[0] - spot) / spot) * 100)})` : "--";
+      if (beHighEl) beHighEl.textContent = bes.length > 1 ? `$${bes[bes.length - 1].toLocaleString(undefined, { maximumFractionDigits: 0 })} (${fmtS(((bes[bes.length - 1] - spot) / spot) * 100)})` : "--";
+      if (beRangeEl) beRangeEl.textContent = bes.length > 1 ? `$${Math.round(bes[bes.length - 1] - bes[0]).toLocaleString()} (${(((bes[bes.length - 1] - bes[0]) / spot) * 100).toFixed(1)}%)` : `$${totalCost.toFixed(2)}`;
+      if (popEl) { popEl.textContent = `${popPct.toFixed(1)}%`; popEl.className = `opt-kpi-val ${popPct >= 50 ? "green" : popPct >= 35 ? "amber" : "red"}`; }
+      const unlimUp = upperSlope > 0;
+      const unlimUpLoss = upperSlope < 0;
+      if (maxProfEl) maxProfEl.textContent = unlimUp ? "UNLIMITED" : `${maxPnl >= 0 ? "+" : "-"}$${Math.abs(maxPnl).toFixed(2)}`;
+      if (maxLossEl) maxLossEl.textContent = unlimUpLoss ? "UNLIMITED" : `${minPnl >= 0 ? "+" : "-"}$${Math.abs(minPnl).toFixed(2)}`;
+      if (dteEl) dteEl.textContent = dteText;
+      if (ivEl) ivEl.textContent = avgIv > 0 && isFinite(avgIv) ? `${(avgIv * 100).toFixed(1)}%` : "--";
+
+      // Leg-wise PnL table
+      const tbP = document.getElementById("tbodyOptAnalyticsPnl");
+      if (tbP) {
+        let totPnl = 0;
+        const rows = model.legs.map((l) => {
+          const sgn = l.side === "buy" ? 1 : -1;
+          const lpnl = sgn * (l.exitPx - l.entryPx) * l.qty_mult * scale;
+          totPnl += lpnl;
+          const lcost = l.entryPx * l.qty_mult * scale;
+          const lpct = lcost > 0 ? (lpnl / lcost) * 100 : 0;
+          const cls = lpnl > 0 ? "green" : lpnl < 0 ? "red" : "";
+          const badge = `<span class="opt-leg-side-pill ${l.side}">${l.side === "buy" ? "+" : "-"}${l.qty_mult}</span>`;
+          return `<tr>
+            <td>${badge} <strong>${l.symbol}</strong></td>
+            <td>${l.side.toUpperCase()} · ${lots * l.qty_mult} lot${lots * l.qty_mult === 1 ? "" : "s"}</td>
+            <td class="num">$${l.entryPx.toFixed(2)}</td>
+            <td class="num amber">$${l.exitPx.toFixed(2)}</td>
+            <td class="num">$${lcost.toFixed(2)}</td>
+            <td class="num ${cls}"><strong>${lpnl >= 0 ? "+" : "-"}$${Math.abs(lpnl).toFixed(2)}</strong></td>
+            <td class="num ${cls}"><strong>${lpct >= 0 ? "+" : ""}${lpct.toFixed(1)}%</strong></td>
+          </tr>`;
+        });
+        const roe = totalCost > 0 ? (totPnl / totalCost) * 100 : 0;
+        const nCls = totPnl > 0 ? "green" : totPnl < 0 ? "red" : "";
+        rows.push(`<tr class="opt-greeks-highlight">
+          <td class="amber"><strong>NET ${optStrategyDisplayName(model.strategyType, side)}</strong></td>
+          <td>MARGIN BASIS</td>
+          <td class="num"><strong>${avgEntry >= 0 ? "+" : "-"}$${Math.abs(avgEntry).toFixed(2)}</strong></td>
+          <td class="num amber"><strong>${model.liveComb >= 0 ? "+" : "-"}$${Math.abs(model.liveComb).toFixed(2)}</strong></td>
+          <td class="num"><strong>$${totalCost.toFixed(2)}</strong></td>
+          <td class="num ${nCls}"><strong>${totPnl >= 0 ? "+" : "-"}$${Math.abs(totPnl).toFixed(2)}</strong></td>
+          <td class="num ${nCls}"><strong>${roe >= 0 ? "+" : ""}${roe.toFixed(2)}% ROE</strong></td>
+        </tr>`);
+        tbP.innerHTML = rows.join("");
+      }
+      // Greeks table
+      const tbG = document.getElementById("tbodyOptAnalyticsGreeks");
+      if (tbG) {
+        let uD = 0, uG = 0, uT = 0, uV = 0;
+        const fS = (v, d) => `${v >= 0 ? "+" : ""}${v.toFixed(d)}`;
+        const fU = (v) => `${v >= 0 ? "+" : "-"}$${Math.abs(v).toFixed(2)}`;
+        const cOf = (v) => (v > 0 ? "green" : v < 0 ? "red" : "");
+        const rows = model.legs.map((l) => {
+          const sgn = l.side === "buy" ? 1 : -1;
+          const m = sgn * l.qty_mult;
+          const d = m * Number(l.greeks?.delta || 0);
+          const gm = m * Number(l.greeks?.gamma || 0);
+          const th = m * Number(l.greeks?.theta || 0);
+          const vg = m * Number(l.greeks?.vega || 0);
+          uD += d; uG += gm; uT += th; uV += vg;
+          return `<tr>
+            <td><span class="opt-leg-side-pill ${l.side}">${l.side === "buy" ? "+" : "-"}${l.qty_mult}</span> ${l.symbol}</td>
+            <td class="num ${cOf(d)}">${fS(d, 4)}</td>
+            <td class="num ${cOf(gm)}">${fS(gm, 6)}</td>
+            <td class="num ${cOf(th)}">${fU(th)}/d</td>
+            <td class="num ${cOf(vg)}">${fU(vg)}</td>
+          </tr>`;
+        });
+        rows.push(`<tr class="opt-greeks-highlight">
+          <td class="amber"><strong>NET POSITION (${lots} LOT${lots === 1 ? "" : "S"} · ${scale.toFixed(4).replace(/\.?0+$/, "")} ${underlying})</strong></td>
+          <td class="num ${cOf(uD * scale)}"><strong>${fS(uD * scale, 5)} ${underlying}</strong></td>
+          <td class="num ${cOf(uG * scale)}"><strong>${uG * scale >= 0 ? "+" : ""}${(uG * scale).toExponential(2)}</strong></td>
+          <td class="num ${cOf(uT * scale)}"><strong>${fU(uT * scale)}/day</strong></td>
+          <td class="num ${cOf(uV * scale)}"><strong>${fU(uV * scale)} /1% IV</strong></td>
+        </tr>`);
+        tbG.innerHTML = rows.join("");
+      }
+      requestAnimationFrame(() => drawOptionsPayoffChart(model, null));
+      return;
+    }
     const beLow = isFuture ? avgEntry : (hasPut && putStrike > 0 && avgEntry > 0 ? Math.max(0, putStrike - avgEntry) : 0);
     const beHigh = isFuture ? avgEntry : (hasCall && callStrike > 0 && avgEntry > 0 ? callStrike + avgEntry : 0);
     const beLowPct = spot > 0 && beLow > 0 ? ((beLow - spot) / spot) * 100 : 0;
@@ -7194,7 +7887,8 @@
     ctx.clearRect(0, 0, W, H);
 
     const { callStrike: Kc, putStrike: Kp, avgEntry: P, scale, side, spot, beLow, beHigh, dteYears, hasCall, hasPut, isFuture, estLiq } = model;
-    const validOpt = !isFuture && P > 0 && (hasCall || hasPut) && (!hasCall || Kc > 0) && (!hasPut || Kp > 0);
+    const isMulti = !!(model.isMultiLeg && Array.isArray(model.legs) && model.legs.length >= 2 && typeof model.mlExpiryPnl === "function");
+    const validOpt = isMulti || (!isFuture && P > 0 && (hasCall || hasPut) && (!hasCall || Kc > 0) && (!hasPut || Kp > 0));
     const validFut = !!isFuture && P > 0;
     if (!validOpt && !validFut) {
       ctx.fillStyle = "#7b8a9e";
@@ -7224,22 +7918,34 @@
     // Adaptive X-axis domain spanning strike(s), breakeven(s), and 2.2-sigma expected move
     const sigmaMove = !isFuture && avgIv > 0 && dteYears > 0 ? refCenter * avgIv * Math.sqrt(dteYears) * 2.2 : refCenter * 0.04;
     let beDist = 0;
-    if (hasCall && beHigh > 0) beDist = Math.max(beDist, Math.abs(beHigh - refCenter));
-    if (hasPut && beLow > 0) beDist = Math.max(beDist, Math.abs(refCenter - beLow));
+    if (isMulti && Array.isArray(model.bes)) {
+      for (const b of model.bes) beDist = Math.max(beDist, Math.abs(b - refCenter));
+    } else {
+      if (hasCall && beHigh > 0) beDist = Math.max(beDist, Math.abs(beHigh - refCenter));
+      if (hasPut && beLow > 0) beDist = Math.max(beDist, Math.abs(refCenter - beLow));
+    }
     let strikeDist = 0;
-    if (hasCall && Kc > 0) strikeDist = Math.max(strikeDist, Math.abs(Kc - refCenter));
-    if (hasPut && Kp > 0) strikeDist = Math.max(strikeDist, Math.abs(Kp - refCenter));
-    const rawHalf = isFuture ? refCenter * 0.05 : Math.max(beDist * 2.4, strikeDist * 1.8, sigmaMove);
+    if (isMulti) {
+      for (const l of model.legs) strikeDist = Math.max(strikeDist, Math.abs(l.strike - refCenter));
+    } else {
+      if (hasCall && Kc > 0) strikeDist = Math.max(strikeDist, Math.abs(Kc - refCenter));
+      if (hasPut && Kp > 0) strikeDist = Math.max(strikeDist, Math.abs(Kp - refCenter));
+    }
+    const rawHalf = isFuture ? refCenter * 0.05 : Math.max(beDist * 1.9, strikeDist * 1.55, sigmaMove);
     const halfSpan = Math.max(refCenter * 0.035, Math.min(refCenter * 0.25, rawHalf));
     const minS = Math.max(0, refCenter - halfSpan);
     const maxS = refCenter + halfSpan;
 
     const expiryPnl = (S) =>
-      isFuture
+      isMulti
+        ? model.mlExpiryPnl(S)
+        : isFuture
         ? sign * (S - P) * scale
         : sign * ((hasCall ? Math.max(0, S - Kc) : 0) + (hasPut ? Math.max(0, Kp - S) : 0) - P) * scale;
     const t0Pnl = (S) =>
-      isFuture
+      isMulti
+        ? model.mlT0Pnl(S)
+        : isFuture
         ? expiryPnl(S)
         : sign *
           ((hasCall ? bsOptionPrice(S, Kc, dteYears, ivCall, true) : 0) +
@@ -7253,7 +7959,7 @@
     for (let i = 0; i <= N; i++) {
       sampleSet.push(minS + (maxS - minS) * (i / N));
     }
-    const criticals = isFuture ? [P, spot, estLiq] : [Kc, Kp, beLow, beHigh, spot];
+    const criticals = isMulti ? [...model.legs.map((l) => l.strike), ...(model.bes || []), spot] : isFuture ? [P, spot, estLiq] : [Kc, Kp, beLow, beHigh, spot];
     for (const cVal of criticals) {
       if (typeof cVal === "number" && isFinite(cVal) && cVal > minS && cVal < maxS) {
         sampleSet.push(cVal);
@@ -7388,7 +8094,8 @@
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
       const drawnK = [];
-      for (const kv of [hasCall ? Kc : 0, hasPut ? Kp : 0]) {
+      const strikeList = isMulti ? model.legs.map((l) => l.strike) : [hasCall ? Kc : 0, hasPut ? Kp : 0];
+      for (const kv of strikeList) {
         if (kv > minS && kv < maxS && !drawnK.some((d) => Math.abs(d - kv) < 1e-6)) {
           drawnK.push(kv);
           const kx = xOf(kv);
@@ -7469,7 +8176,9 @@
       ctx.textBaseline = "middle";
       ctx.fillText(lbl, boxX + padX, boxY + boxH / 2 + 0.5);
     };
-    if (isFuture) {
+    if (isMulti && Array.isArray(model.bes)) {
+      model.bes.forEach((bv, idx) => drawPin(bv, model.bes.length > 1 ? `BE${idx + 1}` : "BE", idx === 0 ? "left" : "right"));
+    } else if (isFuture) {
       drawPin(P, "ENTRY/BE", "left", "#38bdf8");
       if (estLiq > minS && estLiq < maxS) drawPin(estLiq, "EST LIQ", side === "buy" ? "left" : "right", "#f59e0b");
     } else {
@@ -7531,6 +8240,7 @@
     const legs = getSelectedOptionLegs();
     const st = state.opt.strategyType || "straddle";
     const isFut = optIsFuture(st);
+    const isMulti = optIsMultiLeg(st);
     const hasC = optHasCall(st);
     const hasP = optHasPut(st);
     const entrySpreadRaw = document.getElementById("optEntrySpread")?.value;
@@ -7562,15 +8272,18 @@
       expiry_bucket: isFut ? "perp" : state.opt.expiryBucket,
       settlement_time: isFut ? "" : state.opt.settlementTime,
       future_symbol: isFut ? (legs.future?.symbol || `${state.opt.underlying}USD`) : "",
-      call_symbol: hasC ? (legs.call?.symbol || "") : "",
-      put_symbol: hasP ? (legs.put?.symbol || "") : "",
-      call_strike: hasC ? (legs.call?.strike || 0) : 0,
-      put_strike: hasP ? (legs.put?.strike || 0) : 0,
+      call_symbol: hasC && !isMulti ? (legs.call?.symbol || "") : "",
+      put_symbol: hasP && !isMulti ? (legs.put?.symbol || "") : "",
+      call_strike: hasC && !isMulti ? (legs.call?.strike || 0) : 0,
+      put_strike: hasP && !isMulti ? (legs.put?.strike || 0) : 0,
+      legs: isMulti ? (state.opt.multiLegs || []).map((l) => ({ ...l })) : [],
+      wing_pct: isMulti ? Math.max(0.5, Number(state.opt.wingPct || 2)) : 2.0,
+      ratio_mult: isMulti ? Math.max(2, Math.min(3, Math.round(Number(state.opt.ratioMult || 2)))) : 2,
       contract_value: legs.cv,
       tick_size: legs.tick,
       initial_margin_pct: Number(legs.spec?.initial_margin || (isFut ? 0.5 : 2.0)),
       taker_commission_rate: Number(legs.spec?.taker_commission_rate || (isFut ? 0.0005 : 0.00015)),
-      leverage: isFut || state.opt.side === "sell" ? Math.max(1, Math.min(legs.maxLev || 200, Math.round(Number(state.opt.leverage || 100)))) : 1,
+      leverage: isFut || isMulti || state.opt.side === "sell" ? Math.max(1, Math.min(legs.maxLev || 200, Math.round(Number(state.opt.leverage || 100)))) : 1,
       entry_spread: entrySpread,
       max_tranches: Math.max(1, Math.min(10, Math.round(Number(document.getElementById("optMaxTranches")?.value || 3)))),
       ladder_step_pct: Math.max(0.1, Math.min(90, Number(document.getElementById("optLadderStepPct")?.value || 10))),
@@ -7603,13 +8316,20 @@
   async function handleOptionsStartClick() {
     const payload = buildOptionsStartPayload();
     const isFut = optIsFuture(payload.strategy_type);
+    const isMulti = optIsMultiLeg(payload.strategy_type);
     const hasC = optHasCall(payload.strategy_type);
     const hasP = optHasPut(payload.strategy_type);
-    if ((isFut && !payload.future_symbol) || (hasC && !payload.call_symbol) || (hasP && !payload.put_symbol)) {
+    if (isMulti && (!Array.isArray(payload.legs) || payload.legs.length < 2 || payload.legs.some((l) => !l.symbol))) {
+      flashChartToast("Select valid strikes for all spread legs first.");
+      return;
+    }
+    if (!isMulti && ((isFut && !payload.future_symbol) || (hasC && !payload.call_symbol) || (hasP && !payload.put_symbol))) {
       flashChartToast(isFut ? "Perpetual future contract not available for this asset." : optIsSingleLeg(payload.strategy_type) ? `Select a valid ${hasC ? "Call" : "Put"} option leg first.` : "Select valid Call and Put option legs first.");
       return;
     }
-    const targetSyms = isFut
+    const targetSyms = isMulti
+      ? Array.from(new Set(payload.legs.map((l) => l.symbol)))
+      : isFut
       ? [payload.future_symbol]
       : [hasC ? payload.call_symbol : null, hasP ? payload.put_symbol : null].filter(Boolean);
 
@@ -8185,10 +8905,17 @@
     const trContractsLbl = document.getElementById("optTrancheContractsLbl");
     const q = snap.quotes || {};
     const cfgIsFut = !!(cfg && optIsFuture(cfg.strategy_type));
-    const cfgHasC = !cfg || optHasCall(cfg.strategy_type);
-    const cfgHasP = !cfg || optHasPut(cfg.strategy_type);
+    const cfgIsMulti = !!(cfg && optIsMultiLeg(cfg.strategy_type) && Array.isArray(cfg.legs) && cfg.legs.length >= 2);
+    const cfgHasC = !cfg || (!cfgIsMulti && optHasCall(cfg.strategy_type));
+    const cfgHasP = !cfg || (!cfgIsMulti && optHasPut(cfg.strategy_type));
     const cfgIs1L = !!(cfg && optIsSingleLeg(cfg.strategy_type));
-    const cfgContracts = cfg ? (cfgIsFut ? (cfg.future_symbol || `${cfg.underlying}USD`) : [cfgHasC ? cfg.call_symbol : "", cfgHasP ? cfg.put_symbol : ""].filter(Boolean).join(" + ")) : "";
+    const cfgContracts = cfg
+      ? (cfgIsMulti
+          ? cfg.legs.map((l) => `${l.side === "buy" ? "+" : "-"}${l.qty_mult || 1} ${l.symbol}`).join(" ")
+          : cfgIsFut
+          ? (cfg.future_symbol || `${cfg.underlying}USD`)
+          : [cfgHasC ? cfg.call_symbol : "", cfgHasP ? cfg.put_symbol : ""].filter(Boolean).join(" + "))
+      : "";
     if (enteredBar) {
       if (cfg && totalLots > 0 && (running || status === "STOPPED" || status === "EXITING_RETRY")) {
         enteredBar.classList.remove("hidden");
@@ -8197,6 +8924,7 @@
         const cWrap = document.getElementById("optEnteredCallWrap");
         const plusEl = document.getElementById("optEnteredPlus");
         const pWrap = document.getElementById("optEnteredPutWrap");
+        const mWrap = document.getElementById("optEnteredMultiWrap");
         const fSymEl = document.getElementById("optEnteredFutSym");
         const fQEl = document.getElementById("optEnteredFutQ");
         const cSymEl = document.getElementById("optEnteredCallSym");
@@ -8207,7 +8935,15 @@
         if (fWrap) fWrap.classList.toggle("hidden", !cfgIsFut);
         if (cWrap) cWrap.classList.toggle("hidden", !cfgHasC);
         if (pWrap) pWrap.classList.toggle("hidden", !cfgHasP);
-        if (plusEl) plusEl.classList.toggle("hidden", cfgIs1L);
+        if (plusEl) plusEl.classList.toggle("hidden", cfgIs1L || cfgIsMulti);
+        if (mWrap) {
+          mWrap.classList.toggle("hidden", !cfgIsMulti);
+          if (cfgIsMulti) {
+            mWrap.innerHTML = cfg.legs
+              .map((l) => `<span class="opt-entered-multi-pill ${l.side === "buy" ? "buy" : "sell"}">${l.side === "buy" ? "+" : "-"}${l.qty_mult || 1} ${l.symbol}</span>`)
+              .join("");
+          }
+        }
         if (tagEl) {
           tagEl.textContent = status.startsWith("EXITED_")
             ? `LAST EXITED (CYCLE #${cyc})`
@@ -8586,15 +9322,20 @@
             const pPct = Number(t.pnl_pct || 0);
             const sgn = pUsd >= 0 ? "+" : "";
             const cls = pUsd >= 0 ? "green" : "red";
-            const callTxt = t.call_symbol ? Number(t.call_fill_px || 0).toFixed(2) : "—";
-            const putTxt = t.put_symbol ? Number(t.put_fill_px || 0).toFixed(2) : "—";
+            const hasMl = Array.isArray(t.legs) && t.legs.length > 0;
+            const callTxt = hasMl
+              ? t.legs.filter((l) => l.role === "call").map((l) => `${l.side === "buy" ? "+" : "-"}${l.qty_mult}@${Number(l.fill_px || 0).toFixed(1)}`).join(" / ") || "—"
+              : (t.call_symbol ? Number(t.call_fill_px || 0).toFixed(2) : "—");
+            const putTxt = hasMl
+              ? t.legs.filter((l) => l.role === "put").map((l) => `${l.side === "buy" ? "+" : "-"}${l.qty_mult}@${Number(l.fill_px || 0).toFixed(1)}`).join(" / ") || "—"
+              : (t.put_symbol ? Number(t.put_fill_px || 0).toFixed(2) : "—");
             return `<tr>
               <td><strong>T${t.tranche_no}</strong></td>
               <td>${tm}</td>
               <td>Avail/${t.allocation_divisor} ($${Number(t.budget_usd || 0).toFixed(2)})</td>
               <td class="num"><strong>${Number(t.lots || 0).toLocaleString()}</strong></td>
-              <td class="num${t.call_symbol ? "" : " muted"}">${callTxt}</td>
-              <td class="num${t.put_symbol ? "" : " muted"}">${putTxt}</td>
+              <td class="num${(hasMl || t.call_symbol) ? "" : " muted"}">${callTxt}</td>
+              <td class="num${(hasMl || t.put_symbol) ? "" : " muted"}">${putTxt}</td>
               <td class="num amber"><strong>${Number(t.combined_entry_px || 0).toFixed(2)}</strong></td>
               <td class="num">${Number(t.live_combined_px || 0).toFixed(2)}</td>
               <td class="num">$${Number(t.cost_usd || 0).toFixed(2)}</td>

@@ -1432,6 +1432,156 @@ class AppState:
         spec = chain.get("contract_spec") or {}
         sel_exp = chain.get("selected_expiry") or {}
 
+        from options_strategy import MULTI_LEG_TYPES
+        if eff_type in MULTI_LEG_TYPES:
+            c_rows = sorted([r for r in strikes if r.get("call")], key=lambda r: float(r["strike"]))
+            p_rows = sorted([r for r in strikes if r.get("put")], key=lambda r: float(r["strike"]))
+            both_rows = sorted([r for r in strikes if r.get("call") and r.get("put")], key=lambda r: float(r["strike"]))
+            wing_pct = max(0.5, min(20.0, float(getattr(prev_cfg, "reenter_wing_pct", None) or getattr(prev_cfg, "wing_pct", 2.0) or 2.0)))
+            ratio_mult = max(2, min(3, int(getattr(prev_cfg, "reenter_ratio_mult", None) or getattr(prev_cfg, "ratio_mult", 2) or 2)))
+
+            def _pick_higher_call(target_k: float, min_k_excl: float) -> Optional[Dict[str, Any]]:
+                cands = [r for r in c_rows if float(r["strike"]) > min_k_excl + 1e-6]
+                if not cands:
+                    return None
+                return min(cands, key=lambda r: abs(float(r["strike"]) - target_k))["call"]
+
+            def _pick_lower_put(target_k: float, max_k_excl: float) -> Optional[Dict[str, Any]]:
+                cands = [r for r in p_rows if float(r["strike"]) < max_k_excl - 1e-6]
+                if not cands:
+                    return None
+                return min(cands, key=lambda r: abs(float(r["strike"]) - target_k))["put"]
+
+            legs_out: List[Dict[str, Any]] = []
+            if eff_type == "vertical_call":
+                if len(c_rows) < 2:
+                    return None
+                c_near = min(c_rows, key=lambda r: abs(float(r["strike"]) - spot * (1.0 + otm_pct / 100.0)))["call"]
+                c_far = _pick_higher_call(spot * (1.0 + (otm_pct + wing_pct) / 100.0), float(c_near["strike"]))
+                if not c_far:
+                    return None
+                if raw_sd == "buy":
+                    legs_out = [
+                        {"id": "c_long", "role": "call", "label": "LONG CE", "symbol": c_near["symbol"], "strike": float(c_near["strike"]), "side": "buy", "qty_mult": 1},
+                        {"id": "c_short", "role": "call", "label": "SHORT CE", "symbol": c_far["symbol"], "strike": float(c_far["strike"]), "side": "sell", "qty_mult": 1},
+                    ]
+                else:
+                    legs_out = [
+                        {"id": "c_short", "role": "call", "label": "SHORT CE", "symbol": c_near["symbol"], "strike": float(c_near["strike"]), "side": "sell", "qty_mult": 1},
+                        {"id": "c_long", "role": "call", "label": "LONG CE WING", "symbol": c_far["symbol"], "strike": float(c_far["strike"]), "side": "buy", "qty_mult": 1},
+                    ]
+            elif eff_type == "vertical_put":
+                if len(p_rows) < 2:
+                    return None
+                p_near = min(p_rows, key=lambda r: abs(float(r["strike"]) - spot * (1.0 - otm_pct / 100.0)))["put"]
+                p_far = _pick_lower_put(spot * (1.0 - (otm_pct + wing_pct) / 100.0), float(p_near["strike"]))
+                if not p_far:
+                    return None
+                if raw_sd == "buy":
+                    legs_out = [
+                        {"id": "p_long", "role": "put", "label": "LONG PE", "symbol": p_near["symbol"], "strike": float(p_near["strike"]), "side": "buy", "qty_mult": 1},
+                        {"id": "p_short", "role": "put", "label": "SHORT PE", "symbol": p_far["symbol"], "strike": float(p_far["strike"]), "side": "sell", "qty_mult": 1},
+                    ]
+                else:
+                    legs_out = [
+                        {"id": "p_short", "role": "put", "label": "SHORT PE", "symbol": p_near["symbol"], "strike": float(p_near["strike"]), "side": "sell", "qty_mult": 1},
+                        {"id": "p_long", "role": "put", "label": "LONG PE WING", "symbol": p_far["symbol"], "strike": float(p_far["strike"]), "side": "buy", "qty_mult": 1},
+                    ]
+            elif eff_type == "iron_condor":
+                if len(c_rows) < 2 or len(p_rows) < 2:
+                    return None
+                inner_pct = max(1.0, abs(otm_pct) if otm_pct > 0 else 2.0)
+                c_in = min(c_rows, key=lambda r: abs(float(r["strike"]) - spot * (1.0 + inner_pct / 100.0)))["call"]
+                p_in = min(p_rows, key=lambda r: abs(float(r["strike"]) - spot * (1.0 - inner_pct / 100.0)))["put"]
+                if float(c_in["strike"]) <= float(p_in["strike"]):
+                    hi_c = [r for r in c_rows if float(r["strike"]) > spot]
+                    lo_p = [r for r in p_rows if float(r["strike"]) < spot]
+                    if hi_c:
+                        c_in = hi_c[0]["call"]
+                    if lo_p:
+                        p_in = lo_p[-1]["put"]
+                c_out = _pick_higher_call(spot * (1.0 + (inner_pct + wing_pct) / 100.0), float(c_in["strike"]))
+                p_out = _pick_lower_put(spot * (1.0 - (inner_pct + wing_pct) / 100.0), float(p_in["strike"]))
+                if not c_out or not p_out:
+                    return None
+                body_side = "sell" if raw_sd == "sell" else "buy"
+                wing_side = "buy" if body_side == "sell" else "sell"
+                legs_out = [
+                    {"id": "p_wing", "role": "put", "label": "PE WING", "symbol": p_out["symbol"], "strike": float(p_out["strike"]), "side": wing_side, "qty_mult": 1},
+                    {"id": "p_body", "role": "put", "label": "PE BODY", "symbol": p_in["symbol"], "strike": float(p_in["strike"]), "side": body_side, "qty_mult": 1},
+                    {"id": "c_body", "role": "call", "label": "CE BODY", "symbol": c_in["symbol"], "strike": float(c_in["strike"]), "side": body_side, "qty_mult": 1},
+                    {"id": "c_wing", "role": "call", "label": "CE WING", "symbol": c_out["symbol"], "strike": float(c_out["strike"]), "side": wing_side, "qty_mult": 1},
+                ]
+                otm_pct = inner_pct
+            elif eff_type == "iron_butterfly":
+                if not both_rows or len(c_rows) < 2 or len(p_rows) < 2:
+                    return None
+                atm_row = min(both_rows, key=lambda r: abs(float(r["strike"]) - spot))
+                c_atm = atm_row["call"]
+                p_atm = atm_row["put"]
+                c_out = _pick_higher_call(float(c_atm["strike"]) * (1.0 + wing_pct / 100.0), float(c_atm["strike"]))
+                p_out = _pick_lower_put(float(p_atm["strike"]) * (1.0 - wing_pct / 100.0), float(p_atm["strike"]))
+                if not c_out or not p_out:
+                    return None
+                body_side = "sell" if raw_sd == "sell" else "buy"
+                wing_side = "buy" if body_side == "sell" else "sell"
+                legs_out = [
+                    {"id": "p_wing", "role": "put", "label": "PE WING", "symbol": p_out["symbol"], "strike": float(p_out["strike"]), "side": wing_side, "qty_mult": 1},
+                    {"id": "p_body", "role": "put", "label": "ATM PE", "symbol": p_atm["symbol"], "strike": float(p_atm["strike"]), "side": body_side, "qty_mult": 1},
+                    {"id": "c_body", "role": "call", "label": "ATM CE", "symbol": c_atm["symbol"], "strike": float(c_atm["strike"]), "side": body_side, "qty_mult": 1},
+                    {"id": "c_wing", "role": "call", "label": "CE WING", "symbol": c_out["symbol"], "strike": float(c_out["strike"]), "side": wing_side, "qty_mult": 1},
+                ]
+                otm_pct = 0.0
+            elif eff_type == "ratio_call":
+                if len(c_rows) < 2:
+                    return None
+                c_near = min(c_rows, key=lambda r: abs(float(r["strike"]) - spot * (1.0 + otm_pct / 100.0)))["call"]
+                c_far = _pick_higher_call(spot * (1.0 + (otm_pct + wing_pct) / 100.0), float(c_near["strike"]))
+                if not c_far:
+                    return None
+                if raw_sd == "sell":
+                    legs_out = [
+                        {"id": "c_near", "role": "call", "label": "BUY 1x CE", "symbol": c_near["symbol"], "strike": float(c_near["strike"]), "side": "buy", "qty_mult": 1},
+                        {"id": "c_far", "role": "call", "label": f"SELL {ratio_mult}x CE", "symbol": c_far["symbol"], "strike": float(c_far["strike"]), "side": "sell", "qty_mult": ratio_mult},
+                    ]
+                else:
+                    legs_out = [
+                        {"id": "c_near", "role": "call", "label": "SELL 1x CE", "symbol": c_near["symbol"], "strike": float(c_near["strike"]), "side": "sell", "qty_mult": 1},
+                        {"id": "c_far", "role": "call", "label": f"BUY {ratio_mult}x CE", "symbol": c_far["symbol"], "strike": float(c_far["strike"]), "side": "buy", "qty_mult": ratio_mult},
+                    ]
+            elif eff_type == "ratio_put":
+                if len(p_rows) < 2:
+                    return None
+                p_near = min(p_rows, key=lambda r: abs(float(r["strike"]) - spot * (1.0 - otm_pct / 100.0)))["put"]
+                p_far = _pick_lower_put(spot * (1.0 - (otm_pct + wing_pct) / 100.0), float(p_near["strike"]))
+                if not p_far:
+                    return None
+                if raw_sd == "sell":
+                    legs_out = [
+                        {"id": "p_near", "role": "put", "label": "BUY 1x PE", "symbol": p_near["symbol"], "strike": float(p_near["strike"]), "side": "buy", "qty_mult": 1},
+                        {"id": "p_far", "role": "put", "label": f"SELL {ratio_mult}x PE", "symbol": p_far["symbol"], "strike": float(p_far["strike"]), "side": "sell", "qty_mult": ratio_mult},
+                    ]
+                else:
+                    legs_out = [
+                        {"id": "p_near", "role": "put", "label": "SELL 1x PE", "symbol": p_near["symbol"], "strike": float(p_near["strike"]), "side": "sell", "qty_mult": 1},
+                        {"id": "p_far", "role": "put", "label": f"BUY {ratio_mult}x PE", "symbol": p_far["symbol"], "strike": float(p_far["strike"]), "side": "buy", "qty_mult": ratio_mult},
+                    ]
+
+            return {
+                "strategy_type": eff_type,
+                "otm_pct": otm_pct,
+                "wing_pct": wing_pct,
+                "ratio_mult": ratio_mult,
+                "legs": legs_out,
+                "settlement_time": str(sel_exp.get("settlement_time") or spec.get("settlement_time") or ""),
+                "expiry_bucket": req_bucket or str(sel_exp.get("bucket") or prev_cfg.expiry_bucket),
+                "contract_value": float(spec.get("contract_value") or prev_cfg.contract_value),
+                "tick_size": float(spec.get("tick_size") or prev_cfg.tick_size),
+                "initial_margin_pct": float(spec.get("initial_margin") or prev_cfg.initial_margin_pct),
+                "taker_commission_rate": float(spec.get("taker_commission_rate") or getattr(prev_cfg, "taker_commission_rate", 0.00015)),
+                "spot_price": spot,
+            }
+
         if eff_type == "call":
             c_rows = sorted([r for r in strikes if r.get("call")], key=lambda r: float(r["strike"]))
             if not c_rows:
@@ -1922,6 +2072,29 @@ class TerminalHandler(BaseHTTPRequestHandler):
             call_sym = str(body.get("call_symbol") or "").strip().upper()
             put_sym = str(body.get("put_symbol") or "").strip().upper()
             enriched = dict(body)
+            if isinstance(enriched.get("legs"), list) and enriched.get("legs"):
+                enriched_legs = []
+                for l_raw in enriched["legs"]:
+                    if not isinstance(l_raw, dict):
+                        continue
+                    lsym = str(l_raw.get("symbol") or "").strip().upper()
+                    l_copy = dict(l_raw)
+                    if lsym:
+                        l_meta = STATE.delta.get_product_meta(lsym) or {}
+                        if not enriched.get("contract_value") and l_meta.get("contract_value"):
+                            enriched["contract_value"] = float(l_meta["contract_value"])
+                        if not enriched.get("tick_size") and l_meta.get("tick_size"):
+                            enriched["tick_size"] = float(l_meta["tick_size"])
+                        if not enriched.get("initial_margin_pct") and l_meta.get("initial_margin"):
+                            enriched["initial_margin_pct"] = float(l_meta["initial_margin"])
+                        if not enriched.get("taker_commission_rate") and l_meta.get("taker_commission_rate"):
+                            enriched["taker_commission_rate"] = float(l_meta["taker_commission_rate"])
+                        if not enriched.get("settlement_time") and l_meta.get("settlement_time"):
+                            enriched["settlement_time"] = str(l_meta["settlement_time"])
+                        if not l_copy.get("strike") and l_meta.get("strike_price"):
+                            l_copy["strike"] = float(l_meta["strike_price"])
+                    enriched_legs.append(l_copy)
+                enriched["legs"] = enriched_legs
             if fut_sym:
                 f_meta = STATE.delta.get_product_meta(fut_sym)
                 if not enriched.get("contract_value") and f_meta.get("contract_value"):

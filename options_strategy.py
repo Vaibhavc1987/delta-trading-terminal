@@ -110,27 +110,47 @@ def evaluate_schedule_window(
     enabled: bool,
     start_str: str,
     stop_str: str,
+    days_filter: str = "all",
 ) -> Dict[str, Any]:
-    """Evaluate whether current IST time falls inside the configured 12-hour AM/PM Start..Stop window."""
+    """Evaluate whether current IST time falls inside the configured 12-hour AM/PM Start..Stop window & day filter."""
     ts = now_ts if now_ts is not None else time.time()
     dt_ist = datetime.datetime.fromtimestamp(ts, tz=IST_TZ)
     cur_mins = dt_ist.hour * 60 + dt_ist.minute
     start_mins, start_canon = parse_12h_time_to_minutes(start_str, 30)
     stop_mins, stop_canon = parse_12h_time_to_minutes(stop_str, 810)
 
+    df = str(days_filter or "all").strip().lower()
+    if df not in ("all", "weekdays", "weekends"):
+        df = "all"
+
     if start_mins == stop_mins:
         is_overnight = False
         duration_mins = 1440
-        in_window_raw = True
+        time_in_window = True
     elif start_mins < stop_mins:
         is_overnight = False
         duration_mins = stop_mins - start_mins
-        in_window_raw = start_mins <= cur_mins < stop_mins
+        time_in_window = start_mins <= cur_mins < stop_mins
     else:
         is_overnight = True
         duration_mins = (1440 - start_mins) + stop_mins
-        in_window_raw = (cur_mins >= start_mins) or (cur_mins < stop_mins)
+        time_in_window = (cur_mins >= start_mins) or (cur_mins < stop_mins)
 
+    # For overnight windows (e.g. 11:00 PM -> 12:30 PM), evaluate the day filter against the session's START day
+    # so a Friday-night weekday entry isn't prematurely cut off at Saturday 12:00 AM IST.
+    if is_overnight and cur_mins < stop_mins:
+        eff_wd = (dt_ist - datetime.timedelta(days=1)).weekday()
+    else:
+        eff_wd = dt_ist.weekday()
+
+    if df == "weekdays":
+        day_allowed = eff_wd < 5
+    elif df == "weekends":
+        day_allowed = eff_wd >= 5
+    else:
+        day_allowed = True
+
+    in_window_raw = bool(time_in_window and day_allowed)
     in_window = True if (not enabled) else in_window_raw
     return {
         "enabled": bool(enabled),
@@ -139,6 +159,9 @@ def evaluate_schedule_window(
         "start_mins": start_mins,
         "stop_mins": stop_mins,
         "cur_mins": cur_mins,
+        "days": df,
+        "day_allowed": day_allowed,
+        "today_ist_day": dt_ist.strftime("%a"),
         "now_ist_12h": dt_ist.strftime("%I:%M %p IST"),
         "in_window": in_window,
         "in_window_raw": in_window_raw,
@@ -213,11 +236,52 @@ def classify_expiry_bucket(settlement_iso: str, now_utc: Optional[datetime.datet
     }
 
 
+MULTI_LEG_TYPES: Tuple[str, ...] = (
+    "vertical_call",
+    "vertical_put",
+    "iron_condor",
+    "iron_butterfly",
+    "ratio_call",
+    "ratio_put",
+)
+
+
+def _normalize_leg_dict(raw: Dict[str, Any], idx: int = 0) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    sym = str(raw.get("symbol") or "").strip().upper()
+    role = str(raw.get("role") or ("call" if sym.startswith("C-") else ("put" if sym.startswith("P-") else "call"))).strip().lower()
+    if role not in ("call", "put", "future"):
+        role = "call"
+    side = "sell" if str(raw.get("side") or "buy").strip().lower() == "sell" else "buy"
+    try:
+        strike = max(0.0, float(raw.get("strike") or 0.0))
+    except (TypeError, ValueError):
+        strike = 0.0
+    try:
+        qty_mult = max(1, min(5, int(round(float(raw.get("qty_mult") or 1)))))
+    except (TypeError, ValueError):
+        qty_mult = 1
+    leg_id = str(raw.get("id") or f"leg_{idx + 1}").strip()
+    label = str(raw.get("label") or f"{'CE' if role == 'call' else ('PE' if role == 'put' else 'FUT')} {idx + 1}").strip()
+    return {
+        "id": leg_id,
+        "role": role,
+        "label": label,
+        "symbol": sym,
+        "strike": strike,
+        "side": side,
+        "qty_mult": qty_mult,
+    }
+
+
 def normalize_strategy_type(raw_type: str, raw_side: str = "") -> Tuple[str, str]:
     """Normalize strategy aliases into canonical (strategy_type, side).
-    Canonical strategy_type: 'straddle' | 'strangle' | 'call' | 'put' | 'future'.
+    Canonical strategy_type:
+      'straddle' | 'strangle' | 'call' | 'put' | 'future' |
+      'vertical_call' | 'vertical_put' | 'iron_condor' | 'iron_butterfly' | 'ratio_call' | 'ratio_put'.
     """
-    st = str(raw_type or "straddle").strip().lower()
+    st = str(raw_type or "straddle").strip().lower().replace(" ", "_")
     sd = "sell" if str(raw_side or "").strip().lower() == "sell" else "buy"
     if st in ("long_future", "long-future", "buy_future", "long_fut"):
         return "future", "buy"
@@ -237,6 +301,38 @@ def normalize_strategy_type(raw_type: str, raw_side: str = "") -> Tuple[str, str
         return "call", sd
     if st in ("put", "pe", "single_put"):
         return "put", sd
+    if st in ("bull_call", "bull_call_spread", "bull-call"):
+        return "vertical_call", "buy"
+    if st in ("bear_call", "bear_call_spread", "bear-call"):
+        return "vertical_call", "sell"
+    if st in ("vertical_call", "vertical-call", "call_spread"):
+        return "vertical_call", sd
+    if st in ("bear_put", "bear_put_spread", "bear-put"):
+        return "vertical_put", "buy"
+    if st in ("bull_put", "bull_put_spread", "bull-put"):
+        return "vertical_put", "sell"
+    if st in ("vertical_put", "vertical-put", "put_spread"):
+        return "vertical_put", sd
+    if st in ("short_condor", "short_iron_condor", "credit_condor"):
+        return "iron_condor", "sell"
+    if st in ("long_condor", "long_iron_condor", "debit_condor"):
+        return "iron_condor", "buy"
+    if st in ("iron_condor", "iron-condor", "condor"):
+        return "iron_condor", sd
+    if st in ("short_butterfly", "short_iron_butterfly", "short_iron_fly", "credit_butterfly"):
+        return "iron_butterfly", "sell"
+    if st in ("long_butterfly", "long_iron_butterfly", "long_iron_fly", "debit_butterfly"):
+        return "iron_butterfly", "buy"
+    if st in ("iron_butterfly", "iron-butterfly", "butterfly", "iron_fly", "iron-fly"):
+        return "iron_butterfly", sd
+    if st in ("call_backspread", "call-backspread", "long_ratio_call"):
+        return "ratio_call", "buy"
+    if st in ("ratio_call", "ratio-call", "call_ratio", "call_ratio_spread"):
+        return "ratio_call", sd
+    if st in ("put_backspread", "put-backspread", "long_ratio_put"):
+        return "ratio_put", "buy"
+    if st in ("ratio_put", "ratio-put", "put_ratio", "put_ratio_spread"):
+        return "ratio_put", sd
     if st == "strangle":
         return "strangle", sd
     return "straddle", sd
@@ -282,6 +378,9 @@ def _normalize_rule_field(key: str, val: Any) -> Tuple[bool, Any]:
     if key == "schedule_stop_time":
         _, canon = parse_12h_time_to_minutes(val, 810)
         return True, canon
+    if key == "schedule_days":
+        dv = str(val or "all").strip().lower()
+        return True, (dv if dv in ("all", "weekdays", "weekends") else "all")
     try:
         if key == "entry_spread":
             return True, max(0.0, float(val))
@@ -361,7 +460,13 @@ class OptionsStrategyConfig:
     schedule_enabled: bool = False       # Enable toggleable Start/Stop IST trading time window (12hr AM/PM)
     schedule_start_time: str = "12:30 AM"  # Window start time (IST, 12-hour AM/PM)
     schedule_stop_time: str = "01:30 PM"   # Window stop time (IST, 12-hour AM/PM)
+    schedule_days: str = "all"           # "all" | "weekdays" | "weekends"
     schedule_exit_on_stop: bool = True   # Exit open positions at Market at Stop Time (False = hold for TP/SL, block new entries)
+    legs: List[Dict[str, Any]] = field(default_factory=list)  # Normalized multi-leg definitions for MULTI_LEG_TYPES
+    wing_pct: float = 2.0                # Wing width % for vertical/condor/butterfly/ratio spreads (0.5..20)
+    ratio_mult: int = 2                  # Ratio multiplier for ratio_call/ratio_put (2..3)
+    reenter_wing_pct: Optional[float] = None
+    reenter_ratio_mult: Optional[int] = None
     next_rules: Dict[str, Any] = field(default_factory=dict)  # Queued rule overrides for upcoming cycle only
 
     def resolved_upcoming_rules(self) -> Dict[str, Any]:
@@ -378,11 +483,61 @@ class OptionsStrategyConfig:
         return count
 
     @property
+    def is_multi_leg(self) -> bool:
+        return self.strategy_type in MULTI_LEG_TYPES
+
+    def resolved_legs(self) -> List[Dict[str, Any]]:
+        if self.is_multi_leg and self.legs:
+            return list(self.legs)
+        if self.is_future:
+            return [{
+                "id": "fut",
+                "role": "future",
+                "label": "FUT",
+                "symbol": self.future_symbol,
+                "strike": 0.0,
+                "side": self.side,
+                "qty_mult": 1,
+            }]
+        out: List[Dict[str, Any]] = []
+        if self.has_call and self.call_symbol:
+            out.append({
+                "id": "call",
+                "role": "call",
+                "label": "CE",
+                "symbol": self.call_symbol,
+                "strike": self.call_strike,
+                "side": self.side,
+                "qty_mult": 1,
+            })
+        if self.has_put and self.put_symbol:
+            out.append({
+                "id": "put",
+                "role": "put",
+                "label": "PE",
+                "symbol": self.put_symbol,
+                "strike": self.put_strike,
+                "side": self.side,
+                "qty_mult": 1,
+            })
+        return out
+
+    @property
+    def has_short_leg(self) -> bool:
+        if self.is_multi_leg:
+            return any(l.get("side") == "sell" for l in self.legs) if self.legs else True
+        return self.side == "sell"
+
+    @property
     def has_call(self) -> bool:
+        if self.is_multi_leg:
+            return any(l.get("role") == "call" for l in self.legs)
         return self.strategy_type in ("straddle", "strangle", "call")
 
     @property
     def has_put(self) -> bool:
+        if self.is_multi_leg:
+            return any(l.get("role") == "put" for l in self.legs)
         return self.strategy_type in ("straddle", "strangle", "put")
 
     @property
@@ -399,12 +554,21 @@ class OptionsStrategyConfig:
 
     @property
     def leg_count(self) -> int:
+        if self.is_multi_leg:
+            return max(2, len(self.legs))
         return 1 if self.is_single_leg else 2
 
     def active_symbols(self) -> List[str]:
+        if self.is_multi_leg:
+            syms: List[str] = []
+            for l in self.legs:
+                s = str(l.get("symbol") or "").strip()
+                if s and s not in syms:
+                    syms.append(s)
+            return syms
         if self.is_future:
             return [self.future_symbol] if self.future_symbol else []
-        syms: List[str] = []
+        syms = []
         if self.has_call and self.call_symbol:
             syms.append(self.call_symbol)
         if self.has_put and self.put_symbol:
@@ -412,6 +576,22 @@ class OptionsStrategyConfig:
         return syms
 
     def strategy_label(self) -> str:
+        if self.is_multi_leg:
+            st = self.strategy_type
+            sd = self.side
+            rm = max(2, min(3, int(self.ratio_mult or 2)))
+            if st == "vertical_call":
+                return "BULL CALL SPREAD" if sd == "buy" else "BEAR CALL SPREAD"
+            if st == "vertical_put":
+                return "BEAR PUT SPREAD" if sd == "buy" else "BULL PUT SPREAD"
+            if st == "iron_condor":
+                return "LONG IRON CONDOR" if sd == "buy" else "IRON CONDOR"
+            if st == "iron_butterfly":
+                return "LONG IRON BUTTERFLY" if sd == "buy" else "IRON BUTTERFLY"
+            if st == "ratio_call":
+                return f"CALL BACKSPREAD 1x{rm}" if sd == "buy" else f"CALL RATIO 1x{rm}"
+            if st == "ratio_put":
+                return f"PUT BACKSPREAD 1x{rm}" if sd == "buy" else f"PUT RATIO 1x{rm}"
         if self.is_future:
             return "LONG FUTURE" if self.side == "buy" else "SHORT FUTURE"
         if self.strategy_type == "call":
@@ -421,6 +601,13 @@ class OptionsStrategyConfig:
         return f"{self.side.upper()} {self.strategy_type.upper()}"
 
     def contracts_label(self) -> str:
+        if self.is_multi_leg and self.legs:
+            parts = []
+            for l in self.legs:
+                sgn = "+" if l.get("side") == "buy" else "-"
+                q = int(l.get("qty_mult") or 1)
+                parts.append(f"{sgn}{q} {l.get('symbol')}")
+            return " ".join(parts)
         return " + ".join(self.active_symbols())
 
     @classmethod
@@ -429,12 +616,18 @@ class OptionsStrategyConfig:
         if not data:
             return cfg
         for k, v in data.items():
-            if k == "next_rules":
+            if k in ("next_rules", "legs"):
                 continue
             if hasattr(cfg, k) and v is not None and v != "":
-                if k == "reenter_otm_pct":
+                if k in ("reenter_otm_pct", "reenter_wing_pct"):
                     try:
                         setattr(cfg, k, float(v))
+                    except (TypeError, ValueError):
+                        setattr(cfg, k, None)
+                    continue
+                if k == "reenter_ratio_mult":
+                    try:
+                        setattr(cfg, k, max(2, min(3, int(round(float(v))))))
                     except (TypeError, ValueError):
                         setattr(cfg, k, None)
                     continue
@@ -455,7 +648,23 @@ class OptionsStrategyConfig:
         raw_st = str(data.get("strategy_type") or cfg.strategy_type or "straddle")
         raw_sd = str(data.get("side") or cfg.side or "buy")
         cfg.strategy_type, cfg.side = normalize_strategy_type(raw_st, raw_sd)
-        if cfg.is_future:
+        raw_legs = data.get("legs")
+        norm_legs: List[Dict[str, Any]] = []
+        if isinstance(raw_legs, list):
+            for idx, rl in enumerate(raw_legs):
+                nl = _normalize_leg_dict(rl, idx)
+                if nl:
+                    norm_legs.append(nl)
+        if cfg.is_multi_leg:
+            cfg.legs = norm_legs
+            cfg.future_symbol = ""
+            cfg.call_symbol = ""
+            cfg.put_symbol = ""
+            cfg.call_strike = 0.0
+            cfg.put_strike = 0.0
+            cfg.expiry_bucket = cfg.expiry_bucket.lower()
+        elif cfg.is_future:
+            cfg.legs = []
             cfg.call_symbol = ""
             cfg.put_symbol = ""
             cfg.call_strike = 0.0
@@ -465,6 +674,7 @@ class OptionsStrategyConfig:
             cfg.future_symbol = (cfg.future_symbol or f"{cfg.underlying}USD").upper()
             cfg.expiry_bucket = "perp"
         else:
+            cfg.legs = []
             cfg.future_symbol = ""
             if not cfg.has_call:
                 cfg.call_symbol = ""
@@ -473,6 +683,8 @@ class OptionsStrategyConfig:
                 cfg.put_symbol = ""
                 cfg.put_strike = 0.0
             cfg.expiry_bucket = cfg.expiry_bucket.lower()
+        cfg.wing_pct = max(0.5, min(20.0, float(cfg.wing_pct if cfg.wing_pct is not None else 2.0)))
+        cfg.ratio_mult = max(2, min(3, int(round(float(cfg.ratio_mult if cfg.ratio_mult is not None else 2)))))
         cfg.max_tranches = max(1, min(10, cfg.max_tranches))
         cfg.ladder_step_pct = max(0.1, min(90.0, cfg.ladder_step_pct))
         cfg.entry_spread = max(0.0, cfg.entry_spread)
@@ -484,25 +696,25 @@ class OptionsStrategyConfig:
         cfg.taker_commission_rate = max(0.0, min(0.01, float(cfg.taker_commission_rate or 0.0)))
         cfg.contract_value = max(1e-6, cfg.contract_value)
         cfg.leverage = max(1, min(200, int(cfg.leverage or 100)))
-        if cfg.side == "buy" and not cfg.is_future:
+        if cfg.side == "buy" and not cfg.is_future and not cfg.has_short_leg:
             cfg.leverage = 1
-        if cfg.strategy_type == "straddle" or cfg.is_future:
+        if cfg.strategy_type in ("straddle", "iron_butterfly") or cfg.is_future:
             cfg.otm_pct = 0.0
         elif cfg.strategy_type == "strangle":
             cfg.otm_pct = max(0.0, min(30.0, float(cfg.otm_pct)))
             if cfg.otm_pct <= 0.0:
-                # Derive OTM% from chosen Strangle strikes if custom strikes were provided, else default 2.0%
                 if cfg.call_strike > 0 and cfg.put_strike > 0 and abs(cfg.call_strike - cfg.put_strike) > 1e-6:
                     mid = 0.5 * (cfg.call_strike + cfg.put_strike)
                     cfg.otm_pct = round(max(0.5, min(30.0, abs(cfg.call_strike - cfg.put_strike) / (2.0 * mid) * 100.0)), 2)
                 else:
                     cfg.otm_pct = 2.0
+        elif cfg.strategy_type == "iron_condor":
+            cfg.otm_pct = max(0.5, min(30.0, float(cfg.otm_pct or 2.0)))
         else:
-            # Single-leg Call/Put supports negative ITM offsets, 0 ATM, and positive OTM offsets
             cfg.otm_pct = max(-30.0, min(30.0, float(cfg.otm_pct)))
         rs = str(cfg.reenter_side or "").strip().lower()
         cfg.reenter_side = rs if rs in ("buy", "sell") else ""
-        rt_raw = str(cfg.reenter_strategy_type or "").strip().lower()
+        rt_raw = str(cfg.reenter_strategy_type or "").strip().lower().replace(" ", "_")
         valid_rt = (
             "straddle", "strangle", "call", "ce", "put", "pe",
             "long_call", "short_call", "long_put", "short_put",
@@ -512,6 +724,12 @@ class OptionsStrategyConfig:
             "future", "fut", "perp", "perpetual",
             "long_future", "short_future", "long-future", "short-future",
             "buy_future", "sell_future", "long_fut", "short_fut",
+            "vertical_call", "vertical-call", "call_spread", "bull_call", "bull_call_spread", "bull-call", "bear_call", "bear_call_spread", "bear-call",
+            "vertical_put", "vertical-put", "put_spread", "bear_put", "bear_put_spread", "bear-put", "bull_put", "bull_put_spread", "bull-put",
+            "iron_condor", "iron-condor", "condor", "short_condor", "short_iron_condor", "credit_condor", "long_condor", "long_iron_condor", "debit_condor",
+            "iron_butterfly", "iron-butterfly", "butterfly", "iron_fly", "iron-fly", "short_butterfly", "short_iron_butterfly", "short_iron_fly", "credit_butterfly", "long_butterfly", "long_iron_butterfly", "long_iron_fly", "debit_butterfly",
+            "ratio_call", "ratio-call", "call_ratio", "call_ratio_spread", "call_backspread", "call-backspread", "long_ratio_call",
+            "ratio_put", "ratio-put", "put_ratio", "put_ratio_spread", "put_backspread", "put-backspread", "long_ratio_put",
         )
         side_rt = (
             "long_call", "short_call", "long_put", "short_put",
@@ -519,6 +737,12 @@ class OptionsStrategyConfig:
             "buy_call", "sell_call", "buy_put", "sell_put",
             "long_future", "short_future", "long-future", "short-future",
             "buy_future", "sell_future", "long_fut", "short_fut",
+            "bull_call", "bull_call_spread", "bull-call", "bear_call", "bear_call_spread", "bear-call",
+            "bear_put", "bear_put_spread", "bear-put", "bull_put", "bull_put_spread", "bull-put",
+            "short_condor", "short_iron_condor", "credit_condor", "long_condor", "long_iron_condor", "debit_condor",
+            "short_butterfly", "short_iron_butterfly", "short_iron_fly", "credit_butterfly", "long_butterfly", "long_iron_butterfly", "long_iron_fly", "debit_butterfly",
+            "call_backspread", "call-backspread", "long_ratio_call",
+            "put_backspread", "put-backspread", "long_ratio_put",
         )
         if rt_raw:
             rt_norm, rt_side = normalize_strategy_type(rt_raw, cfg.reenter_side or cfg.side)
@@ -550,6 +774,8 @@ class OptionsStrategyConfig:
         cfg.short_option_margin_roe = bool(cfg.short_option_margin_roe)
         cfg.schedule_enabled = bool(cfg.schedule_enabled)
         cfg.schedule_exit_on_stop = bool(cfg.schedule_exit_on_stop)
+        sd_norm = str(cfg.schedule_days or "all").strip().lower()
+        cfg.schedule_days = sd_norm if sd_norm in ("all", "weekdays", "weekends") else "all"
         _, cfg.schedule_start_time = parse_12h_time_to_minutes(cfg.schedule_start_time, 30)
         _, cfg.schedule_stop_time = parse_12h_time_to_minutes(cfg.schedule_stop_time, 810)
         raw_nr = data.get("next_rules")
@@ -609,7 +835,13 @@ class OptionsStrategyConfig:
             "schedule_enabled": self.schedule_enabled,
             "schedule_start_time": self.schedule_start_time,
             "schedule_stop_time": self.schedule_stop_time,
+            "schedule_days": self.schedule_days,
             "schedule_exit_on_stop": self.schedule_exit_on_stop,
+            "legs": [dict(l) for l in self.legs],
+            "wing_pct": self.wing_pct,
+            "ratio_mult": self.ratio_mult,
+            "reenter_wing_pct": self.reenter_wing_pct,
+            "reenter_ratio_mult": self.reenter_ratio_mult,
             "next_rules": dict(self.next_rules),
         }
 
@@ -925,10 +1157,16 @@ class OptionsSpreadStrategyManager:
                     if ok and new_eos != cfg.schedule_exit_on_stop:
                         cfg.schedule_exit_on_stop = new_eos
                         changes.append(f"Exit at Stop {'ON' if new_eos else 'OFF'}")
+                if "schedule_days" in body and body["schedule_days"] not in (None, ""):
+                    ok, new_sd = _normalize_rule_field("schedule_days", body["schedule_days"])
+                    if ok and new_sd != cfg.schedule_days:
+                        cfg.schedule_days = new_sd
+                        sched_changed = True
                 if sched_changed:
+                    day_lbl_map = {"all": "All Days", "weekdays": "Mon–Fri", "weekends": "Sat–Sun"}
                     changes.append(
                         f"Trading Window {'ON' if cfg.schedule_enabled else 'OFF'} "
-                        f"({cfg.schedule_start_time} – {cfg.schedule_stop_time} IST)"
+                        f"({cfg.schedule_start_time} – {cfg.schedule_stop_time} IST · {day_lbl_map.get(cfg.schedule_days, 'All Days')})"
                     )
                     if (not cfg.schedule_enabled) and self.running and self.status == "PAUSED_SCHEDULE_WINDOW":
                         self._schedule_fresh_on_open = False
@@ -1091,14 +1329,14 @@ class OptionsSpreadStrategyManager:
                                 cfg.reenter_underlying = next_u
                                 changes.append(f"Next Cycle Asset {new_u}")
 
-                if "leverage" in body and body["leverage"] not in (None, "") and (cfg.side == "sell" or cfg.reenter_side == "sell" or cfg.is_future or cfg.reenter_strategy_type == "future"):
+                if "leverage" in body and body["leverage"] not in (None, "") and (cfg.side == "sell" or cfg.reenter_side == "sell" or cfg.is_future or cfg.is_multi_leg or cfg.reenter_strategy_type in ("future", *MULTI_LEG_TYPES)):
                     try:
                         old_lev = int(cfg.leverage)
                         new_lev = max(1, min(200, int(round(float(body["leverage"])))))
                         if new_lev != old_lev:
                             cfg.leverage = new_lev
                             lev_lbl = "Leverage" if cfg.is_future else "Short Leverage"
-                            if (cfg.side == "sell" or cfg.is_future) and (len(self.tranches) > 0 or self.running):
+                            if (cfg.side == "sell" or cfg.is_future or cfg.has_short_leg) and (len(self.tranches) > 0 or self.running):
                                 eff_lev = self._apply_short_leverage_locked(cfg)
                                 cfg.leverage = eff_lev
                                 if eff_lev != old_lev:
@@ -1116,14 +1354,47 @@ class OptionsSpreadStrategyManager:
                     except (TypeError, ValueError):
                         pass
 
+                if "wing_pct" in body and body["wing_pct"] not in (None, ""):
+                    try:
+                        new_wp = max(0.5, min(20.0, float(body["wing_pct"])))
+                        if len(self.tranches) == 0:
+                            if abs(new_wp - float(cfg.wing_pct or 2.0)) > 1e-6:
+                                cfg.wing_pct = new_wp
+                                cfg.reenter_wing_pct = None
+                                changes.append(f"Wing Width {new_wp:g}%")
+                        else:
+                            cfg.reenter_wing_pct = None if abs(new_wp - float(cfg.wing_pct or 2.0)) <= 1e-6 else new_wp
+                            changes.append(f"Next Cycle Wing {new_wp:g}%")
+                    except (TypeError, ValueError):
+                        pass
+
+                if "ratio_mult" in body and body["ratio_mult"] not in (None, ""):
+                    try:
+                        new_rm = max(2, min(3, int(round(float(body["ratio_mult"])))))
+                        if len(self.tranches) == 0:
+                            if new_rm != int(cfg.ratio_mult or 2):
+                                cfg.ratio_mult = new_rm
+                                cfg.reenter_ratio_mult = None
+                                changes.append(f"Ratio 1x{new_rm}")
+                        else:
+                            cfg.reenter_ratio_mult = None if new_rm == int(cfg.ratio_mult or 2) else new_rm
+                            changes.append(f"Next Cycle Ratio 1x{new_rm}")
+                    except (TypeError, ValueError):
+                        pass
+
                 if "strategy_type" in body and body["strategy_type"] not in (None, ""):
-                    raw_st_in = str(body["strategy_type"]).strip().lower()
+                    raw_st_in = str(body["strategy_type"]).strip().lower().replace(" ", "_")
                     implied_side_aliases = (
                         "long_call", "short_call", "long_put", "short_put",
                         "long-call", "short-call", "long-put", "short-put",
                         "buy_call", "sell_call", "buy_put", "sell_put",
                         "long_future", "short_future", "long-future", "short-future",
                         "buy_future", "sell_future", "long_fut", "short_fut",
+                        "bull_call", "bull_call_spread", "bear_call", "bear_call_spread",
+                        "bear_put", "bear_put_spread", "bull_put", "bull_put_spread",
+                        "short_condor", "short_iron_condor", "long_condor", "long_iron_condor",
+                        "short_butterfly", "short_iron_butterfly", "long_butterfly", "long_iron_butterfly",
+                        "call_backspread", "put_backspread",
                     )
                     base_side_for_norm = str(body.get("side") or cfg.reenter_side or cfg.side)
                     new_st, norm_side = normalize_strategy_type(raw_st_in, base_side_for_norm)
@@ -1132,7 +1403,7 @@ class OptionsSpreadStrategyManager:
                             if norm_side != cfg.side:
                                 cfg.side = norm_side
                                 cfg.reenter_side = ""
-                                if norm_side == "buy" and new_st != "future":
+                                if norm_side == "buy" and new_st not in ("future", *MULTI_LEG_TYPES):
                                     cfg.leverage = 1
                                 elif cfg.leverage <= 1:
                                     cfg.leverage = 100
@@ -1141,21 +1412,21 @@ class OptionsSpreadStrategyManager:
                     raw_otm = body.get("otm_pct")
                     if cfg.reenter_otm_pct is not None:
                         fallback_otm = float(cfg.reenter_otm_pct)
-                    elif new_st == "strangle":
+                    elif new_st in ("strangle", "iron_condor"):
                         fallback_otm = cfg.otm_pct if cfg.otm_pct > 0 else 2.0
-                    elif new_st in ("straddle", "future"):
+                    elif new_st in ("straddle", "future", "iron_butterfly"):
                         fallback_otm = 0.0
                     else:
                         fallback_otm = float(cfg.otm_pct or 0.0)
                     try:
-                        if new_st in ("straddle", "future"):
+                        if new_st in ("straddle", "future", "iron_butterfly"):
                             new_otm = 0.0
-                        elif new_st == "strangle":
+                        elif new_st in ("strangle", "iron_condor"):
                             new_otm = max(0.5, min(30.0, float(raw_otm if raw_otm not in (None, "") else (fallback_otm if fallback_otm > 0 else 2.0))))
                         else:
                             new_otm = max(-30.0, min(30.0, float(raw_otm if raw_otm not in (None, "") else fallback_otm)))
                     except (TypeError, ValueError):
-                        new_otm = 0.0 if new_st != "strangle" else 2.0
+                        new_otm = 0.0 if new_st not in ("strangle", "iron_condor") else 2.0
                     cur_eff_st = cfg.reenter_strategy_type or cfg.strategy_type
                     cur_eff_otm = cfg.reenter_otm_pct if cfg.reenter_otm_pct is not None else cfg.otm_pct
                     if new_st != cur_eff_st or abs(new_otm - float(cur_eff_otm or 0.0)) > 1e-6:
@@ -1169,31 +1440,42 @@ class OptionsSpreadStrategyManager:
                                 cfg.future_symbol = f"{cfg.underlying}USD"
                                 cfg.expiry_bucket = "perp"
                                 cfg.settlement_time = ""
+                                cfg.legs = []
+                                if cfg.leverage <= 1:
+                                    cfg.leverage = 100
+                            elif cfg.is_multi_leg:
+                                cfg.future_symbol = ""
+                                cfg.call_symbol = ""
+                                cfg.put_symbol = ""
+                                cfg.call_strike = 0.0
+                                cfg.put_strike = 0.0
                                 if cfg.leverage <= 1:
                                     cfg.leverage = 100
                             else:
+                                cfg.legs = []
                                 cfg.future_symbol = ""
                                 if old_is_fut and cfg.side == "buy":
                                     cfg.leverage = 1
-                            if not cfg.has_call:
-                                cfg.call_symbol = ""
-                                cfg.call_strike = 0.0
-                            if not cfg.has_put:
-                                cfg.put_symbol = ""
-                                cfg.put_strike = 0.0
+                            if not cfg.is_multi_leg:
+                                if not cfg.has_call:
+                                    cfg.call_symbol = ""
+                                    cfg.call_strike = 0.0
+                                if not cfg.has_put:
+                                    cfg.put_symbol = ""
+                                    cfg.put_strike = 0.0
                             if cfg.has_call != old_has_c or cfg.has_put != old_has_p or cfg.is_future != old_is_fut:
                                 cfg.settlement_time = ""
                         else:
                             cfg.reenter_strategy_type = "" if (new_st == cfg.strategy_type and abs(new_otm - float(cfg.otm_pct or 0.0)) <= 1e-6) else new_st
                             cfg.reenter_otm_pct = None if cfg.reenter_strategy_type == "" else new_otm
-                        if new_st == "strangle":
+                        if new_st in ("strangle", "iron_condor"):
                             otm_lbl = f" (±{new_otm:g}% OTM)"
                         elif new_st == "future":
                             otm_lbl = " (PERP)"
                         elif new_st in ("call", "put"):
                             otm_lbl = " (ATM)" if abs(new_otm) < 1e-6 else (f" ({new_otm:g}% OTM)" if new_otm > 0 else f" ({abs(new_otm):g}% ITM)")
                         else:
-                            otm_lbl = " (ATM)"
+                            otm_lbl = ""
                         eff_s = cfg.reenter_side or cfg.side
                         st_disp = (
                             f"{'LONG' if eff_s == 'buy' else 'SHORT'} {new_st.upper()}"
@@ -1298,6 +1580,93 @@ class OptionsSpreadStrategyManager:
                 "combined_mark_px": round(f_trk, 4),
             }
 
+        if cfg.is_multi_leg:
+            r_legs = cfg.resolved_legs()
+            orient = 1.0 if cfg.side == "buy" else -1.0
+            leg_quotes: List[Dict[str, Any]] = []
+            spot = 0.0
+            comb_ent = 0.0
+            comb_ext = 0.0
+            comb_mark = 0.0
+            all_ok = len(r_legs) >= 2
+            def _mgfloat(d: Dict[str, Any], k: str) -> Optional[float]:
+                v = d.get(k)
+                if v is None or v == "":
+                    return None
+                try:
+                    return float(v)
+                except (TypeError, ValueError):
+                    return None
+            for l in r_legs:
+                sym = str(l.get("symbol") or "").strip().upper()
+                l_side = "sell" if l.get("side") == "sell" else "buy"
+                l_exit_side = "sell" if l_side == "buy" else "buy"
+                qm = int(l.get("qty_mult") or 1)
+                lq = self._get_quote(sym) if sym else None
+                ent_px, bid, ask, ltp, mark = self._resolve_leg_prices(lq, l_side, ps)
+                ext_px = self._resolve_leg_prices(lq, l_exit_side, ps)[0]
+                trk_px = mark if mark > 0 else ext_px
+                eff_ext = ext_px if ext_px > 0 else trk_px
+                if spot <= 0.0 and lq:
+                    spot = float(lq.get("spot_price") or 0.0)
+                if ent_px <= 0.0 or not sym:
+                    all_ok = False
+                g_raw = (lq or {}).get("greeks") or {}
+                lsgn = 1.0 if l_side == "buy" else -1.0
+                comb_ent += orient * lsgn * qm * ent_px
+                comb_ext += orient * lsgn * qm * eff_ext
+                comb_mark += orient * lsgn * qm * trk_px
+                leg_quotes.append({
+                    "id": l["id"],
+                    "role": l["role"],
+                    "label": l["label"],
+                    "symbol": sym,
+                    "strike": float(l.get("strike") or 0.0),
+                    "side": l_side,
+                    "qty_mult": qm,
+                    "entry_px": ent_px,
+                    "exit_px": eff_ext,
+                    "bid": bid,
+                    "ask": ask,
+                    "ltp": ltp,
+                    "mark": mark,
+                    "greeks": {
+                        "delta": _mgfloat(g_raw, "delta"),
+                        "gamma": _mgfloat(g_raw, "gamma"),
+                        "theta": _mgfloat(g_raw, "theta"),
+                        "vega": _mgfloat(g_raw, "vega"),
+                    },
+                })
+            if spot <= 0.0:
+                spot = float(self._get_spot_price(cfg.underlying) or 0.0)
+            return {
+                "ok": all_ok,
+                "is_multi_leg": True,
+                "price_source": ps,
+                "spot_price": spot,
+                "legs": leg_quotes,
+                "call_entry_px": 0.0,
+                "put_entry_px": 0.0,
+                "call_exit_px": 0.0,
+                "put_exit_px": 0.0,
+                "call_bid": 0.0,
+                "call_ask": 0.0,
+                "call_ltp": 0.0,
+                "call_mark": 0.0,
+                "put_bid": 0.0,
+                "put_ask": 0.0,
+                "put_ltp": 0.0,
+                "put_mark": 0.0,
+                "call_greeks": {"delta": None, "gamma": None, "theta": None, "vega": None},
+                "put_greeks": {"delta": None, "gamma": None, "theta": None, "vega": None},
+                "combined_entry_px": round(comb_ent, 4),
+                "combined_exit_px": round(comb_ext, 4),
+                "combined_ask_px": round(comb_ent, 4),
+                "combined_bid_px": round(comb_ext, 4),
+                "combined_ltp_px": round(comb_mark, 4),
+                "combined_mark_px": round(comb_mark, 4),
+            }
+
         cq = self._get_quote(cfg.call_symbol) if (cfg.has_call and cfg.call_symbol) else None
         pq = self._get_quote(cfg.put_symbol) if (cfg.has_put and cfg.put_symbol) else None
 
@@ -1382,13 +1751,24 @@ class OptionsSpreadStrategyManager:
 
     def _apply_short_leverage_locked(self, cfg: OptionsStrategyConfig) -> int:
         """Apply user-selected leverage on short options or perpetual futures (capped by exchange max_leverage)."""
-        if cfg.side != "sell" and not cfg.is_future:
+        if cfg.is_multi_leg:
+            if not cfg.has_short_leg:
+                return 1
+            syms = []
+            for l in cfg.resolved_legs():
+                if l.get("side") == "sell":
+                    s = str(l.get("symbol") or "").strip().upper()
+                    if s and s not in syms:
+                        syms.append(s)
+        elif cfg.side != "sell" and not cfg.is_future:
             return 1
+        else:
+            syms = cfg.active_symbols()
         req_lev = max(1, min(200, int(cfg.leverage or 100)))
-        if self._set_leverage is None:
+        if self._set_leverage is None or not syms:
             return req_lev
         applied: List[int] = []
-        for sym in cfg.active_symbols():
+        for sym in syms:
             try:
                 res = self._set_leverage(cfg.mode, sym, req_lev)
                 if isinstance(res, dict):
@@ -1406,14 +1786,24 @@ class OptionsSpreadStrategyManager:
     def _cost_per_spread_lot(self, cfg: OptionsStrategyConfig, quotes: Dict[str, Any]) -> float:
         comb_px = quotes["combined_entry_px"]
         cv = cfg.contract_value
+        if cfg.is_multi_leg:
+            leg_qs = quotes.get("legs") or []
+            spot = float(quotes.get("spot_price") or max([float(l.get("strike") or 0.0) for l in leg_qs] or [0.0]))
+            lev = max(1.0, float(cfg.leverage or (100.0 / max(0.5, cfg.initial_margin_pct))))
+            total = 0.0
+            for lq in leg_qs:
+                qm = float(int(lq.get("qty_mult") or 1))
+                px = max(0.0, float(lq.get("entry_px") or 0.0))
+                if lq.get("side") == "buy":
+                    total += qm * px * cv
+                else:
+                    total += qm * ((spot * cv / lev) + (px * cv))
+            return max(total, 1e-6)
         if cfg.is_future:
             lev = max(1.0, float(cfg.leverage or (100.0 / max(0.5, cfg.initial_margin_pct))))
             return (comb_px * cv) / lev
         if cfg.side == "buy":
-            # Long option / spread pays full premium upfront (1x)
             return comb_px * cv
-        # Exact Delta Exchange India short option margin:
-        # Per leg = (spot * cv / leverage) + (leg_px * cv) => leg_count * (spot * cv / leverage) + (comb_px * cv)
         spot = quotes.get("spot_price") or max(cfg.call_strike, cfg.put_strike, 0.0)
         lev = max(1.0, float(cfg.leverage or (100.0 / max(0.5, cfg.initial_margin_pct))))
         leg_mult = float(cfg.leg_count)
@@ -1438,13 +1828,25 @@ class OptionsSpreadStrategyManager:
                 "total_required_per_lot": base_cost,
             }
         cv = cfg.contract_value
-        if cfg.is_future:
+        if cfg.is_multi_leg:
+            leg_qs = quotes.get("legs") or []
+            spot = float(quotes.get("spot_price") or max([float(l.get("strike") or 0.0) for l in leg_qs] or [0.0]))
+            eff_rate = max(float(cfg.taker_commission_rate or 0.0), 0.00015) * 2.0
+            est_comm = 0.0
+            for lq in leg_qs:
+                qm = float(int(lq.get("qty_mult") or 1))
+                leg_px = max(0.0, float(lq.get("entry_px") or 0.0))
+                leg_prem = leg_px * cv
+                notional_fee = eff_rate * spot * cv
+                cap_fee = (0.20 * leg_prem) if leg_prem > 0.0 else notional_fee
+                est_comm += qm * min(notional_fee, cap_fee) * 1.18
+            est_comm = round(est_comm, 6)
+        elif cfg.is_future:
             comb_px = float(quotes.get("combined_entry_px") or quotes.get("spot_price") or 0.0)
             rate = float(cfg.taker_commission_rate) if float(cfg.taker_commission_rate or 0.0) > 0.0 else 0.0005
             est_comm = round(rate * 2.0 * comb_px * cv * 1.18, 6)
         else:
             spot = float(quotes.get("spot_price") or max(cfg.call_strike, cfg.put_strike, 0.0))
-            # Entry + closing cross-margin commission reserve per active leg (Delta India caps option fee at 10% of leg premium + 18% GST)
             eff_rate = max(float(cfg.taker_commission_rate or 0.0), 0.00015) * 2.0
             est_comm = 0.0
             for active, px_key in ((cfg.has_call, "call_entry_px"), (cfg.has_put, "put_entry_px")):
@@ -1488,6 +1890,20 @@ class OptionsSpreadStrategyManager:
         if cfg.fee_buffer_pct <= 0.0 or total_lots <= 0:
             return 0.0
         cv = float(cfg.contract_value or 0.0)
+        if cfg.is_multi_leg:
+            leg_qs = q.get("legs") or []
+            spot = float(q.get("spot_price") or max([float(l.get("strike") or 0.0) for l in leg_qs] or [0.0]))
+            eff_rate = max(float(cfg.taker_commission_rate or 0.0), 0.00015) * 2.0
+            est_comm = 0.0
+            for lq in leg_qs:
+                qm = float(int(lq.get("qty_mult") or 1))
+                leg_px = max(0.0, float(lq.get("entry_px") or 0.0))
+                leg_prem = leg_px * cv
+                notional_fee = eff_rate * spot * cv
+                cap_fee = (0.20 * leg_prem) if leg_prem > 0.0 else notional_fee
+                est_comm += qm * min(notional_fee, cap_fee) * 1.18
+            calc = est_comm * float(total_lots)
+            return round(calc if calc > 0.0 else recorded_fee_sum, 6)
         if cfg.is_future:
             rate = float(cfg.taker_commission_rate) if float(cfg.taker_commission_rate or 0.0) > 0.0 else 0.0005
             ref_px = avg_entry if avg_entry > 0 else float(q.get("combined_entry_px") or q.get("spot_price") or 0.0)
@@ -1557,25 +1973,49 @@ class OptionsSpreadStrategyManager:
             for t in self.tranches
         )
         use_short_opt_margin_basis = bool(
-            (not cfg.is_future)
-            and cfg.side == "sell"
-            and cfg.short_option_margin_roe
-            and cfg.fee_buffer_pct > 0.0
-            and total_margin_usd > 0.0
+            cfg.is_multi_leg
+            or (
+                (not cfg.is_future)
+                and cfg.side == "sell"
+                and cfg.short_option_margin_roe
+                and cfg.fee_buffer_pct > 0.0
+                and total_margin_usd > 0.0
+            )
         )
-        eff_cost_basis = total_margin_usd if use_short_opt_margin_basis else total_cost
+        eff_cost_basis = total_margin_usd if (use_short_opt_margin_basis and total_margin_usd > 0.0) else total_cost
         fee_adj_active = bool(cfg.fee_adjust_pnl and cfg.fee_buffer_pct > 0.0 and total_lots > 0)
         est_rt_fee_usd = self._estimate_position_rt_fee_usd(cfg, total_lots, avg_entry, q, recorded_fee_sum) if (cfg.fee_buffer_pct > 0.0 and total_lots > 0) else 0.0
 
+        live_leg_exit: Dict[str, float] = {}
+        if cfg.is_multi_leg:
+            for lq in (q.get("legs") or []):
+                lid = str(lq.get("id") or "")
+                if lid:
+                    live_leg_exit[lid] = float(lq.get("exit_px") or lq.get("mark") or 0.0)
+
         enriched_tranches: List[Dict[str, Any]] = []
+        multi_gross_total = 0.0
         for t in self.tranches:
             t_lots = int(t["lots"])
             t_ent = float(t["combined_entry_px"])
             t_cost = t_lots * t_ent * cv / cost_div
-            t_margin = float(t["margin_cost_usd"]) if t.get("margin_cost_usd") not in (None, "") else (t_lots * max(fallback_lot_margin, t_ent * cv) if (not cfg.is_future and cfg.side == "sell") else t_cost)
+            t_margin = float(t["margin_cost_usd"]) if t.get("margin_cost_usd") not in (None, "") else (t_lots * max(fallback_lot_margin, t_ent * cv) if (not cfg.is_future and (cfg.side == "sell" or cfg.is_multi_leg)) else t_cost)
             t_basis = t_margin if use_short_opt_margin_basis and t_margin > 0 else t_cost
             t_fee = (est_rt_fee_usd * (float(t_lots) / float(total_lots))) if (fee_adj_active and total_lots > 0) else 0.0
-            if live_comb > 0:
+            if cfg.is_multi_leg and t.get("legs"):
+                t_gross_pnl = 0.0
+                for tl in t["legs"]:
+                    lid = str(tl.get("id") or "")
+                    l_ext = live_leg_exit.get(lid, 0.0)
+                    l_ent = float(tl.get("fill_px") or 0.0)
+                    l_qm = float(int(tl.get("qty_mult") or 1))
+                    l_sgn = 1.0 if tl.get("side") == "buy" else -1.0
+                    if l_ext > 0.0:
+                        t_gross_pnl += l_sgn * (l_ext - l_ent) * t_lots * l_qm * cv
+                multi_gross_total += t_gross_pnl
+                t_pnl = (t_gross_pnl - t_fee) if fee_adj_active else t_gross_pnl
+                t_pct = (t_pnl / t_basis * 100.0) if t_basis > 0 else 0.0
+            elif live_comb > 0:
                 if cfg.side == "buy":
                     t_gross_pnl = (live_comb - t_ent) * t_lots * cv
                 else:
@@ -1599,7 +2039,11 @@ class OptionsSpreadStrategyManager:
                 }
             )
 
-        if total_lots > 0 and live_comb > 0:
+        if cfg.is_multi_leg and total_lots > 0 and live_leg_exit:
+            gross_pnl = multi_gross_total
+            comb_pnl = (gross_pnl - est_rt_fee_usd) if fee_adj_active else gross_pnl
+            comb_pct = (comb_pnl / eff_cost_basis * 100.0) if eff_cost_basis > 0 else 0.0
+        elif total_lots > 0 and live_comb > 0:
             if cfg.side == "buy":
                 gross_pnl = (live_comb - avg_entry) * total_lots * cv
             else:
@@ -1614,7 +2058,49 @@ class OptionsSpreadStrategyManager:
         margin_roe_pct = round((comb_pnl / total_margin_usd * 100.0), 2) if total_margin_usd > 0 else 0.0
 
         # Compute Strategy-Level Greeks (per 1 underlying unit AND scaled for open position lots * contract_value)
-        if cfg.is_future:
+        if cfg.is_multi_leg:
+            leg_qs = q.get("legs") or []
+            if leg_qs and all(((lq.get("greeks") or {}).get("delta") is not None) for lq in leg_qs):
+                u_delta = u_gamma = u_theta = u_vega = 0.0
+                g_legs = []
+                for lq in leg_qs:
+                    lg = lq.get("greeks") or {}
+                    lsgn = 1.0 if lq.get("side") == "buy" else -1.0
+                    qm = float(int(lq.get("qty_mult") or 1))
+                    d_v = float(lg.get("delta") or 0.0)
+                    gm_v = float(lg.get("gamma") or 0.0)
+                    th_v = float(lg.get("theta") or 0.0)
+                    vg_v = float(lg.get("vega") or 0.0)
+                    u_delta += lsgn * qm * d_v
+                    u_gamma += lsgn * qm * gm_v
+                    u_theta += lsgn * qm * th_v
+                    u_vega += lsgn * qm * vg_v
+                    g_legs.append({
+                        "id": lq.get("id"),
+                        "symbol": lq.get("symbol"),
+                        "side": lq.get("side"),
+                        "qty_mult": int(qm),
+                        "delta": round(d_v, 6),
+                        "gamma": round(gm_v, 8),
+                        "theta": round(th_v, 4),
+                        "vega": round(vg_v, 4),
+                    })
+                scale = float(total_lots) * cv
+                greeks_out = {
+                    "available": True,
+                    "unit_delta": round(u_delta, 6),
+                    "unit_gamma": round(u_gamma, 8),
+                    "unit_theta": round(u_theta, 4),
+                    "unit_vega": round(u_vega, 4),
+                    "pos_delta": round(u_delta * scale, 6),
+                    "pos_gamma": round(u_gamma * scale, 8),
+                    "pos_theta": round(u_theta * scale, 4),
+                    "pos_vega": round(u_vega * scale, 4),
+                    "legs": g_legs,
+                }
+            else:
+                greeks_out = {"available": False}
+        elif cfg.is_future:
             f_delta = 1.0 if cfg.side == "buy" else -1.0
             scale = float(total_lots) * cv
             greeks_out: Dict[str, Any] = {
@@ -1693,6 +2179,7 @@ class OptionsSpreadStrategyManager:
         return {
             "leg_count": cfg.leg_count,
             "is_single_leg": cfg.is_single_leg,
+            "is_multi_leg": cfg.is_multi_leg,
             "is_future": cfg.is_future,
             "total_lots": total_lots,
             "entered_tranches": len(self.tranches),
@@ -1769,22 +2256,22 @@ class OptionsSpreadStrategyManager:
         cost_basis_usd: Optional[float] = None,
         fee_px_offset: float = 0.0,
     ) -> Tuple[Optional[float], Optional[float]]:
-        if avg_entry <= 0 or total_lots <= 0 or cv <= 0:
+        if (avg_entry <= 0 and not cfg.is_multi_leg) or (cfg.is_multi_leg and avg_entry == 0) or total_lots <= 0 or cv <= 0:
             return None, None
         tp_px: Optional[float] = None
         sl_px: Optional[float] = None
         denom = float(total_lots) * float(cv)
         cost_div = self._cost_divisor(cfg)
-        basis = float(cost_basis_usd) if (cost_basis_usd is not None and cost_basis_usd > 0) else (avg_entry * denom / cost_div)
+        basis = float(cost_basis_usd) if (cost_basis_usd is not None and cost_basis_usd > 0) else (abs(avg_entry) * denom / cost_div)
         if cfg.tp_value > 0:
             tp_usd = (basis * (cfg.tp_value / 100.0)) if cfg.tp_mode == "pct" else float(cfg.tp_value)
             tp_delta = (tp_usd / denom) + fee_px_offset
-            tp_px = (avg_entry + tp_delta) if cfg.side == "buy" else max(0.0, avg_entry - tp_delta)
+            tp_px = (avg_entry + tp_delta) if cfg.side == "buy" else (avg_entry - tp_delta if cfg.is_multi_leg else max(0.0, avg_entry - tp_delta))
             tp_px = round(tp_px, 2)
         if cfg.sl_value > 0:
             sl_usd = (basis * (cfg.sl_value / 100.0)) if cfg.sl_mode == "pct" else float(cfg.sl_value)
             sl_delta = (sl_usd / denom) - fee_px_offset
-            sl_px = max(0.0, avg_entry - sl_delta) if cfg.side == "buy" else (avg_entry + sl_delta)
+            sl_px = (avg_entry - sl_delta if cfg.is_multi_leg else max(0.0, avg_entry - sl_delta)) if cfg.side == "buy" else (avg_entry + sl_delta)
             sl_px = round(sl_px, 2)
         return tp_px, sl_px
 
@@ -1802,12 +2289,16 @@ class OptionsSpreadStrategyManager:
     def start(self, body: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
             cfg = OptionsStrategyConfig.from_dict(body)
-            if cfg.is_future and not cfg.future_symbol:
+            if cfg.is_multi_leg:
+                if len(cfg.legs) < 2 or any(not l.get("symbol") for l in cfg.legs):
+                    return {"success": False, "error": "Multi-leg spread requires at least 2 valid option leg symbols."}
+            elif cfg.is_future and not cfg.future_symbol:
                 return {"success": False, "error": "Perpetual future symbol is required."}
-            if cfg.has_call and not cfg.call_symbol:
-                return {"success": False, "error": "Call option symbol is required."}
-            if cfg.has_put and not cfg.put_symbol:
-                return {"success": False, "error": "Put option symbol is required."}
+            elif not cfg.is_future:
+                if cfg.has_call and not cfg.call_symbol:
+                    return {"success": False, "error": "Call option symbol is required."}
+                if cfg.has_put and not cfg.put_symbol:
+                    return {"success": False, "error": "Put option symbol is required."}
 
             # If resuming a stopped strategy on the exact same contracts with open tranches, keep tranches intact!
             same_open = (
@@ -1818,6 +2309,7 @@ class OptionsSpreadStrategyManager:
                 and self.config.future_symbol == cfg.future_symbol
                 and self.config.call_symbol == cfg.call_symbol
                 and self.config.put_symbol == cfg.put_symbol
+                and self.config.active_symbols() == cfg.active_symbols()
                 and self.config.mode == cfg.mode
                 and self.config.side == cfg.side
             )
@@ -1833,7 +2325,7 @@ class OptionsSpreadStrategyManager:
                         "cross_lock_conflict": conflict,
                     }
             self.config = cfg
-            if cfg.side == "sell" or cfg.is_future:
+            if cfg.side == "sell" or cfg.is_future or cfg.has_short_leg:
                 cfg.leverage = self._apply_short_leverage_locked(cfg)
             if self.status == "PAUSED_SESSION_SL":
                 self.session_sl_count = 0
@@ -1861,8 +2353,12 @@ class OptionsSpreadStrategyManager:
 
             self.running = True
             self._consecutive_call_errors = 0
-            lev_note = f" · Lev {cfg.leverage}x" if (cfg.side == "sell" or cfg.is_future) else ""
-            win_note = f" · Window {cfg.schedule_start_time}–{cfg.schedule_stop_time} IST" if cfg.schedule_enabled else ""
+            lev_note = f" · Lev {cfg.leverage}x" if (cfg.side == "sell" or cfg.is_future or cfg.has_short_leg) else ""
+            win_note = (
+                f" · Window {cfg.schedule_start_time}–{cfg.schedule_stop_time} IST ({cfg.schedule_days.upper()})"
+                if cfg.schedule_enabled
+                else ""
+            )
             self._log(
                 "START",
                 f"Started Cycle #{self.cycle_no} {cfg.mode.upper()} {cfg.strategy_label()} "
@@ -2046,6 +2542,171 @@ class OptionsSpreadStrategyManager:
                 return False
 
         # Pre-flight Guard 2: Verify active leg(s) have live actionable book liquidity before firing orders!
+        if cfg.is_multi_leg:
+            leg_qs = list(quotes.get("legs") or [])
+            missing_liq = []
+            for lq in leg_qs:
+                side_b = "ASK" if lq.get("side") == "buy" else "BID"
+                px_b = float(lq.get("ask") if lq.get("side") == "buy" else lq.get("bid") or 0.0)
+                if px_b <= 0.0:
+                    missing_liq.append(f"{lq.get('symbol')} ({side_b}=0)")
+            if missing_liq:
+                now_ts = int(time.time())
+                if now_ts - self._last_liq_warn_ts >= 30:
+                    self._last_liq_warn_ts = now_ts
+                    self._log(
+                        "LIQUIDITY_WAIT",
+                        f"Skipping Tranche {tranche_no}/{cfg.max_tranches} entry — empty order book on {', '.join(missing_liq)}. "
+                        f"Waiting for full multi-leg liquidity (no partial entry placed).",
+                    )
+                    self._save_state_locked()
+                return False
+
+            # Snapshot open sizes for transient retry safety
+            open_before: Dict[str, Optional[int]] = {}
+            if self._get_leg_open_size is not None:
+                for lq in leg_qs:
+                    sym = lq["symbol"]
+                    if sym not in open_before:
+                        try:
+                            open_before[sym] = self._get_leg_open_size(cfg.mode, sym)
+                        except Exception:
+                            open_before[sym] = None
+
+            # Execute BUY (protective) legs FIRST, then SELL (short risk) legs!
+            ordered_legs = sorted(leg_qs, key=lambda l: (0 if l.get("side") == "buy" else 1))
+            filled_legs: List[Tuple[Dict[str, Any], int, float]] = []
+            failed_leg: Optional[Dict[str, Any]] = None
+            failed_res: Optional[Dict[str, Any]] = None
+
+            for lq in ordered_legs:
+                sym = lq["symbol"]
+                l_side = lq["side"]
+                l_qty = lots * int(lq.get("qty_mult") or 1)
+                ent_px = float(lq.get("entry_px") or 0.0)
+                res = self._place_market_order(cfg.mode, sym, l_side, l_qty, ent_px, False)
+                if not self._order_filled_ok(res) and self._is_transient_transport_error(res):
+                    time.sleep(0.35)
+                    already = False
+                    before_sz = open_before.get(sym)
+                    if self._get_leg_open_size is not None and before_sz is not None:
+                        now_sz = self._get_leg_open_size(cfg.mode, sym)
+                        if now_sz is not None and now_sz >= before_sz + l_qty:
+                            already = True
+                            res = {"success": True, "result": {"fill_price": ent_px}}
+                    if not already:
+                        res = self._place_market_order(cfg.mode, sym, l_side, l_qty, ent_px, False)
+                if not self._order_filled_ok(res):
+                    failed_leg = lq
+                    failed_res = res
+                    break
+                filled_legs.append((lq, l_qty, self._extract_fill_px(res, ent_px)))
+
+            if failed_leg is not None:
+                msg = self._extract_order_error(failed_res, f"{failed_leg['symbol']} order rejected")
+                unwind_errs = []
+                for flq, fqty, _ in reversed(filled_legs):
+                    u_side = "sell" if flq["side"] == "buy" else "buy"
+                    u_ok = False
+                    for _ in range(3):
+                        u_res = self._place_market_order(cfg.mode, flq["symbol"], u_side, fqty, float(flq.get("exit_px") or flq.get("entry_px") or 0.0), True)
+                        if self._order_filled_ok(u_res):
+                            u_ok = True
+                            break
+                        time.sleep(0.35)
+                    if not u_ok:
+                        unwind_errs.append(flq["symbol"])
+                self._log(
+                    "ORDER_ERROR",
+                    f"Tranche {tranche_no} leg ({failed_leg['symbol']}) rejected ({msg}); "
+                    + (
+                        f"rolled back {len(filled_legs)} filled leg(s) cleanly."
+                        if not unwind_errs
+                        else f"WARNING: rollback failed on {', '.join(unwind_errs)} — verify exchange positions!"
+                    ),
+                )
+                if len(self.tranches) >= 1:
+                    self.entries_complete = True
+                    self.entries_complete_reason = "INSUFFICIENT_FUNDS" if "insufficient" in msg.lower() else "LEG_REJECTED_HALTED"
+                    self.status = "ENTRIES_COMPLETE"
+                    self._log("ENTRIES_COMPLETE", f"Circuit breaker: halted further entries after {failed_leg['symbol']} rejection — SL now ENABLED on open tranches.")
+                else:
+                    fatal_auth = self._is_fatal_auth_error(failed_res)
+                    if cfg.auto_resume_next_session and not fatal_auth:
+                        s_info = self._schedule_next_session_locked("ENTRY_HALTED")
+                        self._log("ENTRY_HALTED", f"Circuit breaker: multi-leg entry failed ({msg}). Auto-paused until {s_info['next_resume_label']}.")
+                    else:
+                        self.running = False
+                        self.status = "STOPPED"
+                        self._clear_session_resume_locked()
+                        self._log("ENTRY_HALTED", f"Circuit breaker: strategy stopped after {failed_leg['symbol']} failed ({msg}).")
+                self._save_state_locked()
+                return False
+
+            self._consecutive_call_errors = 0
+            fill_by_id = {flq["id"]: fpx for flq, _, fpx in filled_legs}
+            orient = 1.0 if cfg.side == "buy" else -1.0
+            comb_fill = 0.0
+            tranche_legs_rec: List[Dict[str, Any]] = []
+            for lq in leg_qs:
+                fpx = float(fill_by_id[lq["id"]])
+                lsgn = 1.0 if lq["side"] == "buy" else -1.0
+                qm = int(lq.get("qty_mult") or 1)
+                comb_fill += orient * lsgn * qm * fpx
+                tranche_legs_rec.append({
+                    "id": lq["id"],
+                    "role": lq["role"],
+                    "label": lq["label"],
+                    "symbol": lq["symbol"],
+                    "strike": float(lq.get("strike") or 0.0),
+                    "side": lq["side"],
+                    "qty_mult": qm,
+                    "fill_px": round(fpx, 4),
+                })
+            comb_fill = round(comb_fill, 4)
+            tranche_rec = {
+                "tranche_no": tranche_no,
+                "ts": int(time.time()),
+                "lots": lots,
+                "call_symbol": "",
+                "put_symbol": "",
+                "call_fill_px": 0.0,
+                "put_fill_px": 0.0,
+                "legs": tranche_legs_rec,
+                "combined_entry_px": comb_fill,
+                "available_at_entry": round(avail, 2),
+                "allocation_divisor": alloc_divisor,
+                "budget_usd": round(raw_budget, 2),
+                "margin_cost_usd": round(base_per_lot * lots, 4),
+                "est_rt_fee_usd": round(comm_per_lot * lots, 6),
+                "total_funds_fallback": used_total_funds_fallback,
+            }
+            self.tranches.append(tranche_rec)
+            if len(self.tranches) > 1 and not self.tsl_active:
+                self.peak_pnl_pct = 0.0
+            if used_total_funds_fallback:
+                self.entries_complete = True
+                self.entries_complete_reason = "TOTAL_FUNDS_DEPLOYED"
+                self.status = "ENTRIES_COMPLETE"
+                sl_note = "Total available funds deployed — entries COMPLETE & Stop Loss exit is now ENABLED."
+            elif len(self.tranches) >= cfg.max_tranches:
+                self.entries_complete = True
+                self.entries_complete_reason = "ALL_TRANCHES_FILLED"
+                self.status = "ENTRIES_COMPLETE"
+                sl_note = "ALL tranches filled — Stop Loss exit is now ENABLED."
+            else:
+                self.status = "LADDERING"
+                nxt = self._compute_next_ladder_trigger(cfg)
+                sl_note = f"Next ladder trigger: {nxt} · SL locked until all {cfg.max_tranches} tranches enter."
+            legs_str = " ".join(f"{'+' if tl['side']=='buy' else '-'}{tl['qty_mult']} {tl['symbol']}@{tl['fill_px']:.2f}" for tl in tranche_legs_rec)
+            self._log(
+                "TRANCHE_FILL",
+                f"Tranche {tranche_no}/{cfg.max_tranches} {cfg.strategy_label()} {lots} lots (Net {comb_fill:+.2f} · {legs_str} "
+                f"· Budget ${raw_budget:.2f} = avail/{alloc_divisor}). {sl_note}",
+            )
+            self._save_state_locked()
+            return True
+
         if cfg.is_future:
             side_book = "BID" if cfg.side == "sell" else "ASK"
             f_liq = float(quotes.get("future_bid") if cfg.side == "sell" else quotes.get("future_ask") or 0.0)
@@ -2511,6 +3172,39 @@ class OptionsSpreadStrategyManager:
             p_res = _send_put()
         return c_res, p_res
 
+    def _dispatch_parallel_multileg_exit(
+        self,
+        cfg: OptionsStrategyConfig,
+        legs_to_close: List[Dict[str, Any]],
+    ) -> Dict[str, Dict[str, Any]]:
+        """Dispatch all unclosed multi-leg reduce-only market exits concurrently."""
+        results: Dict[str, Dict[str, Any]] = {}
+        if not legs_to_close:
+            return results
+
+        def _send(item: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+            r = self._place_market_order(
+                cfg.mode,
+                item["symbol"],
+                item["exit_side"],
+                int(item["qty"]),
+                float(item["px"]),
+                True,
+            )
+            return item["id"], r
+
+        if len(legs_to_close) == 1:
+            lid, res = _send(legs_to_close[0])
+            results[lid] = res
+            return results
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(legs_to_close)) as pool:
+            futs = [pool.submit(_send, it) for it in legs_to_close]
+            for f in futs:
+                lid, res = f.result()
+                results[lid] = res
+        return results
+
     def _finalize_exit_locked(
         self,
         cfg: OptionsStrategyConfig,
@@ -2520,16 +3214,51 @@ class OptionsSpreadStrategyManager:
         c_fill: float,
         p_fill: float,
         allow_reenter: bool,
+        legs_fill: Optional[Dict[str, float]] = None,
     ) -> Dict[str, Any]:
-        comb_exit = round(c_fill if cfg.is_future else ((c_fill if cfg.has_call else 0.0) + (p_fill if cfg.has_put else 0.0)), 4)
         cv = cfg.contract_value
         cost_div = self._cost_divisor(cfg)
-        total_cost = sum(float(t["lots"]) * float(t["combined_entry_px"]) * cv / cost_div for t in self.tranches)
         avg_ent = (sum(float(t["lots"]) * float(t["combined_entry_px"]) for t in self.tranches) / total_lots) if total_lots > 0 else 0.0
-        if cfg.side == "buy":
-            pnl_usd = (comb_exit - avg_ent) * total_lots * cv
+        exit_legs_rec: List[Dict[str, Any]] = []
+        if cfg.is_multi_leg and legs_fill is not None:
+            orient = 1.0 if cfg.side == "buy" else -1.0
+            comb_exit_v = 0.0
+            pnl_usd = 0.0
+            total_cost = sum(float(t.get("margin_cost_usd") or 0.0) for t in self.tranches)
+            for l in cfg.resolved_legs():
+                lid = str(l["id"])
+                qm = int(l.get("qty_mult") or 1)
+                lsgn = 1.0 if l.get("side") == "buy" else -1.0
+                ex_px = float(legs_fill.get(lid) or 0.0)
+                comb_exit_v += orient * lsgn * qm * ex_px
+                # Weighted average fill price for this leg across tranches
+                l_num = 0.0
+                l_den = 0.0
+                for t in self.tranches:
+                    tl = next((x for x in (t.get("legs") or []) if x.get("id") == lid), None)
+                    if tl:
+                        l_num += float(t["lots"]) * float(tl.get("fill_px") or 0.0)
+                        l_den += float(t["lots"])
+                l_avg_ent = (l_num / l_den) if l_den > 0 else 0.0
+                l_pnl = lsgn * (ex_px - l_avg_ent) * float(total_lots) * float(qm) * cv
+                pnl_usd += l_pnl
+                exit_legs_rec.append({
+                    "id": lid,
+                    "symbol": l.get("symbol"),
+                    "side": l.get("side"),
+                    "qty_mult": qm,
+                    "avg_entry_px": round(l_avg_ent, 4),
+                    "exit_px": round(ex_px, 4),
+                    "pnl_usd": round(l_pnl, 4),
+                })
+            comb_exit = round(comb_exit_v, 4)
         else:
-            pnl_usd = (avg_ent - comb_exit) * total_lots * cv
+            comb_exit = round(c_fill if cfg.is_future else ((c_fill if cfg.has_call else 0.0) + (p_fill if cfg.has_put else 0.0)), 4)
+            total_cost = sum(float(t["lots"]) * float(t["combined_entry_px"]) * cv / cost_div for t in self.tranches)
+            if cfg.side == "buy":
+                pnl_usd = (comb_exit - avg_ent) * total_lots * cv
+            else:
+                pnl_usd = (avg_ent - comb_exit) * total_lots * cv
         pnl_pct = (pnl_usd / total_cost * 100.0) if total_cost > 0 else 0.0
 
         self.realized_pnl_usd = round(pnl_usd, 4)
@@ -2543,13 +3272,14 @@ class OptionsSpreadStrategyManager:
             "future_symbol": cfg.future_symbol,
             "call_symbol": cfg.call_symbol,
             "put_symbol": cfg.put_symbol,
+            "legs": exit_legs_rec,
             "tranches_entered": len(self.tranches),
             "total_lots": total_lots,
             "avg_combined_entry": round(avg_ent, 4),
             "combined_exit_px": comb_exit,
             "future_exit_px": round(c_fill, 4) if cfg.is_future else 0.0,
-            "call_exit_px": round(c_fill, 4) if cfg.has_call else 0.0,
-            "put_exit_px": round(p_fill, 4) if cfg.has_put else 0.0,
+            "call_exit_px": round(c_fill, 4) if cfg.has_call and not cfg.is_multi_leg else 0.0,
+            "put_exit_px": round(p_fill, 4) if cfg.has_put and not cfg.is_multi_leg else 0.0,
             "realized_pnl_usd": round(pnl_usd, 4),
             "realized_pnl_pct": round(pnl_pct, 2),
             "call_ok": True,
@@ -2560,19 +3290,22 @@ class OptionsSpreadStrategyManager:
         if len(self.cycle_history) > 30:
             self.cycle_history = self.cycle_history[:30]
         self.pending_exit = None
-        # Active leg(s) are confirmed flat on exchange -> clear active tranche & live P&L state immediately!
         self.tranches = []
         self.entries_complete = False
         self.entries_complete_reason = ""
         self._reset_tsl_state_locked()
 
         close_desc = (
-            f"Future confirmed closed ({total_lots} lots @ {comb_exit:.2f}, FUT:{cfg.future_symbol}, Avg Ent {avg_ent:.2f})"
-            if cfg.is_future
+            f"All {len(exit_legs_rec)} legs confirmed closed ({total_lots} lots · Net Exit {comb_exit:+.2f}, Avg Ent {avg_ent:+.2f})"
+            if cfg.is_multi_leg
             else (
-                f"Both legs confirmed closed ({total_lots} lots @ Combined {comb_exit:.2f}, C:{c_fill:.2f} + P:{p_fill:.2f}, Avg Ent {avg_ent:.2f})"
-                if not cfg.is_single_leg
-                else f"Leg confirmed closed ({total_lots} lots @ {comb_exit:.2f}, {'CE' if cfg.has_call else 'PE'}:{comb_exit:.2f}, Avg Ent {avg_ent:.2f})"
+                f"Future confirmed closed ({total_lots} lots @ {comb_exit:.2f}, FUT:{cfg.future_symbol}, Avg Ent {avg_ent:.2f})"
+                if cfg.is_future
+                else (
+                    f"Both legs confirmed closed ({total_lots} lots @ Combined {comb_exit:.2f}, C:{c_fill:.2f} + P:{p_fill:.2f}, Avg Ent {avg_ent:.2f})"
+                    if not cfg.is_single_leg
+                    else f"Leg confirmed closed ({total_lots} lots @ {comb_exit:.2f}, {'CE' if cfg.has_call else 'PE'}:{comb_exit:.2f}, Avg Ent {avg_ent:.2f})"
+                )
             )
         )
         self._log(
@@ -2610,7 +3343,7 @@ class OptionsSpreadStrategyManager:
                 return self.snapshot()
 
         # Trading Time Window (IST, 12-hour AM/PM) pause on stop-time close or out-of-window exit
-        sched = evaluate_schedule_window(self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time)
+        sched = evaluate_schedule_window(self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time, cfg.schedule_days)
         if status_code == "EXITED_SCHEDULE_STOP":
             self.running = True
             self._schedule_fresh_on_open = True
@@ -2690,9 +3423,16 @@ class OptionsSpreadStrategyManager:
 
         res_st = str((fresh or {}).get("strategy_type") or eff_st or "straddle").lower()
         is_fut = res_st == "future"
-        need_c = res_st in ("straddle", "strangle", "call")
-        need_p = res_st in ("straddle", "strangle", "put")
-        if not fresh or (is_fut and not fresh.get("future_symbol")) or (need_c and not fresh.get("call_symbol")) or (need_p and not fresh.get("put_symbol")):
+        is_multi = res_st in MULTI_LEG_TYPES
+        need_c = (not is_multi) and res_st in ("straddle", "strangle", "call")
+        need_p = (not is_multi) and res_st in ("straddle", "strangle", "put")
+        if (
+            not fresh
+            or (is_fut and not fresh.get("future_symbol"))
+            or (is_multi and len(fresh.get("legs") or []) < 2)
+            or (need_c and not fresh.get("call_symbol"))
+            or (need_p and not fresh.get("put_symbol"))
+        ):
             self._log("REENTER_SKIP", "Auto Re-Enter could not resolve fresh contract(s) at prevailing rate — stopping cleanly.")
             return False
 
@@ -2707,11 +3447,16 @@ class OptionsSpreadStrategyManager:
                 **up_rules,
                 "side": eff_side,
                 "underlying": eff_underlying,
-                "leverage": max(1, int(prev_cfg.leverage or 100)) if (eff_side == "sell" or is_fut) else 1,
+                "leverage": max(1, int(prev_cfg.leverage or 100)) if (eff_side == "sell" or is_fut or is_multi) else 1,
                 "strategy_type": res_st,
-                "otm_pct": 0.0 if res_st in ("straddle", "future") else float(eff_otm if eff_otm is not None else (2.0 if res_st == "strangle" else 0.0)),
+                "otm_pct": 0.0 if res_st in ("straddle", "future", "iron_butterfly") else float(eff_otm if eff_otm is not None else (2.0 if res_st in ("strangle", "iron_condor") else 0.0)),
+                "wing_pct": float(fresh.get("wing_pct") or prev_cfg.reenter_wing_pct or prev_cfg.wing_pct or 2.0),
+                "ratio_mult": int(fresh.get("ratio_mult") or prev_cfg.reenter_ratio_mult or prev_cfg.ratio_mult or 2),
+                "legs": list(fresh.get("legs") or []) if is_multi else [],
                 "reenter_strategy_type": "",
                 "reenter_otm_pct": None,
+                "reenter_wing_pct": None,
+                "reenter_ratio_mult": None,
                 "reenter_side": "",
                 "reenter_expiry_bucket": "",
                 "reenter_underlying": "",
@@ -2740,7 +3485,7 @@ class OptionsSpreadStrategyManager:
             return False
         self.cycle_no += 1
         self.config = new_cfg
-        if new_cfg.side == "sell" or new_cfg.is_future:
+        if new_cfg.side == "sell" or new_cfg.is_future or new_cfg.has_short_leg:
             new_cfg.leverage = self._apply_short_leverage_locked(new_cfg)
         self.tranches = []
         self.entries_complete = False
@@ -2785,6 +3530,80 @@ class OptionsSpreadStrategyManager:
 
         exit_side = pe["exit_side"]
         total_lots = int(pe["total_lots"])
+        if cfg.is_multi_leg and pe.get("is_multi_leg"):
+            legs_closed = dict(pe.get("legs_closed") or {})
+            legs_fill = dict(pe.get("legs_fill") or {})
+            q_by_id = {str(lq.get("id")): lq for lq in (quotes.get("legs") or [])}
+            r_legs = cfg.resolved_legs()
+            unique_syms = len({l["symbol"] for l in r_legs}) == len(r_legs)
+            to_close: List[Dict[str, Any]] = []
+            for l in r_legs:
+                lid = str(l["id"])
+                if legs_closed.get(lid):
+                    continue
+                l_qty = total_lots * int(l.get("qty_mult") or 1)
+                lq = q_by_id.get(lid) or {}
+                l_px = float(lq.get("exit_px") or legs_fill.get(lid) or 0.0)
+                if self._get_leg_open_size is not None and unique_syms:
+                    sz = self._get_leg_open_size(cfg.mode, l["symbol"])
+                    if sz is not None:
+                        l_qty = max(0, int(sz))
+                        if l_qty == 0:
+                            legs_closed[lid] = True
+                            pe["legs_closed"] = legs_closed
+                            continue
+                to_close.append({
+                    "id": lid,
+                    "symbol": l["symbol"],
+                    "exit_side": "sell" if l.get("side") == "buy" else "buy",
+                    "qty": l_qty,
+                    "px": l_px,
+                })
+            res_map: Dict[str, Dict[str, Any]] = {}
+            if to_close:
+                pe["attempts"] = int(pe.get("attempts") or 0) + 1
+                res_map = self._dispatch_parallel_multileg_exit(cfg, to_close)
+                for it in to_close:
+                    r = res_map.get(it["id"])
+                    if self._order_filled_ok(r):
+                        legs_closed[it["id"]] = True
+                        legs_fill[it["id"]] = self._extract_fill_px(r, it["px"])
+                pe["legs_closed"] = legs_closed
+                pe["legs_fill"] = legs_fill
+            if all(legs_closed.get(str(l["id"])) for l in r_legs):
+                return self._finalize_exit_locked(
+                    cfg=cfg,
+                    reason=pe["reason"],
+                    status_code=pe["status_code"],
+                    total_lots=total_lots,
+                    c_fill=0.0,
+                    p_fill=0.0,
+                    allow_reenter=bool(pe.get("allow_reenter", False)),
+                    legs_fill=legs_fill,
+                )
+            errs = [self._extract_order_error(res_map[it["id"]], f"{it['symbol']} exit rejected") for it in to_close if not legs_closed.get(it["id"]) and it["id"] in res_map]
+            err_detail = " | ".join(dict.fromkeys(e for e in errs if e)) or "No close confirmation"
+            fatal_auth = any(self._is_fatal_auth_error(res_map.get(it["id"])) for it in to_close if not legs_closed.get(it["id"]))
+            is_manual = bool(pe.get("manual_force")) or pe.get("status_code") == "EXITED_MANUAL"
+            if fatal_auth or (is_manual and int(pe.get("attempts") or 0) >= 5):
+                self.pending_exit = None
+                self.running = False
+                self._clear_session_resume_locked()
+                self.status = "STOPPED"
+                err_msg = f"FORCE EXIT {'blocked by exchange' if fatal_auth else 'exceeded retries'}: {err_detail}"
+                self._log("EXIT_ERROR", f"{err_msg}. Strategy STOPPED — check F6 KEYS / Delta positions.")
+                self._save_state_locked()
+                snap = self.snapshot()
+                snap["success"] = False
+                snap["error"] = err_msg
+                return snap
+            open_syms = [l["symbol"] for l in r_legs if not legs_closed.get(str(l["id"]))]
+            self.status = "EXITING_RETRY"
+            self.running = True
+            self._log("EXIT_PARTIAL_RETRY", f"Retry #{pe['attempts']}: Still closing {', '.join(open_syms)}. Reason: {err_detail}. Retrying every 2s.")
+            self._save_state_locked()
+            return self.snapshot()
+
         c_closed = bool(pe.get("call_closed"))
         p_closed = bool(pe.get("put_closed"))
         c_px = (
@@ -2898,6 +3717,109 @@ class OptionsSpreadStrategyManager:
         quotes = self._combined_quotes(cfg)
         if quotes["ok"]:
             self.last_quotes = quotes
+
+        if cfg.is_multi_leg:
+            r_legs = cfg.resolved_legs()
+            q_by_id = {str(lq.get("id")): lq for lq in (quotes.get("legs") or [])}
+            last_tr_legs = {str(tl.get("id")): tl for tl in (self.tranches[-1].get("legs") or [])}
+            unique_syms = len({l["symbol"] for l in r_legs}) == len(r_legs)
+            legs_closed: Dict[str, bool] = {str(l["id"]): False for l in r_legs}
+            legs_fill: Dict[str, float] = {}
+            to_close = []
+            for l in r_legs:
+                lid = str(l["id"])
+                lq = q_by_id.get(lid) or {}
+                ltl = last_tr_legs.get(lid) or {}
+                px = float(lq.get("exit_px") or ltl.get("fill_px") or 0.0)
+                legs_fill[lid] = px
+                to_close.append({
+                    "id": lid,
+                    "symbol": l["symbol"],
+                    "exit_side": "sell" if l.get("side") == "buy" else "buy",
+                    "qty": total_lots * int(l.get("qty_mult") or 1),
+                    "px": px,
+                })
+            res_map = self._dispatch_parallel_multileg_exit(cfg, to_close)
+            for it in to_close:
+                r = res_map.get(it["id"])
+                if self._order_filled_ok(r):
+                    legs_closed[it["id"]] = True
+                    legs_fill[it["id"]] = self._extract_fill_px(r, it["px"])
+            fatal_auth = any(self._is_fatal_auth_error(res_map.get(it["id"])) for it in to_close if not legs_closed.get(it["id"]))
+            if not all(legs_closed.values()) and not fatal_auth:
+                for wait_s in (0.4, 0.8):
+                    time.sleep(wait_s)
+                    retry_list = []
+                    for it in to_close:
+                        lid = it["id"]
+                        if legs_closed.get(lid):
+                            continue
+                        rem_q = it["qty"]
+                        if self._get_leg_open_size is not None and unique_syms:
+                            sz = self._get_leg_open_size(cfg.mode, it["symbol"])
+                            if sz is not None:
+                                rem_q = max(0, int(sz))
+                                if rem_q == 0:
+                                    legs_closed[lid] = True
+                                    continue
+                        retry_list.append({**it, "qty": rem_q})
+                    if not retry_list:
+                        break
+                    rm2 = self._dispatch_parallel_multileg_exit(cfg, retry_list)
+                    for it in retry_list:
+                        res_map[it["id"]] = rm2.get(it["id"], {})
+                        if self._order_filled_ok(rm2.get(it["id"])):
+                            legs_closed[it["id"]] = True
+                            legs_fill[it["id"]] = self._extract_fill_px(rm2[it["id"]], it["px"])
+                    if any(self._is_fatal_auth_error(res_map.get(it["id"])) for it in retry_list if not legs_closed.get(it["id"])):
+                        fatal_auth = True
+                        break
+                    if all(legs_closed.values()):
+                        break
+            if all(legs_closed.values()):
+                return self._finalize_exit_locked(
+                    cfg=cfg,
+                    reason=reason,
+                    status_code=status_code,
+                    total_lots=total_lots,
+                    c_fill=0.0,
+                    p_fill=0.0,
+                    allow_reenter=allow_reenter,
+                    legs_fill=legs_fill,
+                )
+            errs = [self._extract_order_error(res_map.get(it["id"]), f"{it['symbol']} exit rejected") for it in to_close if not legs_closed.get(it["id"])]
+            err_detail = " | ".join(dict.fromkeys(e for e in errs if e)) or "No close confirmation"
+            if fatal_auth:
+                self.pending_exit = None
+                self.running = False
+                self._clear_session_resume_locked()
+                self.status = "STOPPED"
+                err_msg = f"FORCE EXIT blocked by exchange: {err_detail}"
+                self._log("EXIT_ERROR", f"{err_msg}. Strategy STOPPED — check F6 KEYS / Delta positions.")
+                self._save_state_locked()
+                snap = self.snapshot()
+                snap["success"] = False
+                snap["error"] = err_msg
+                return snap
+            self.pending_exit = {
+                "is_multi_leg": True,
+                "reason": reason,
+                "status_code": status_code,
+                "allow_reenter": allow_reenter,
+                "manual_force": status_code == "EXITED_MANUAL",
+                "exit_side": "",
+                "total_lots": total_lots,
+                "legs_closed": legs_closed,
+                "legs_fill": legs_fill,
+                "attempts": 1,
+            }
+            self.status = "EXITING_RETRY"
+            self.running = True
+            open_syms = [l["symbol"] for l in r_legs if not legs_closed.get(str(l["id"]))]
+            self._log("EXIT_PARTIAL_RETRY", f"{reason}: Incomplete exit ({', '.join(open_syms)}). Reason: {err_detail}. Retrying every 2s.")
+            self._save_state_locked()
+            return self.snapshot()
+
         exit_side = "sell" if cfg.side == "buy" else "buy"
         c_lots = total_lots if (cfg.has_call or cfg.is_future) else 0
         p_lots = total_lots if cfg.has_put else 0
@@ -3052,7 +3974,7 @@ class OptionsSpreadStrategyManager:
                 self.session_sl_count = 0
                 self._clear_session_resume_locked()
                 pause_desc = f" (after {prev_reason})" if prev_reason and prev_status == "PAUSED_NEXT_SESSION" else ""
-                sched = evaluate_schedule_window(self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time)
+                sched = evaluate_schedule_window(self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time, cfg.schedule_days)
                 if cfg.schedule_enabled and not sched["in_window"]:
                     self.running = True
                     self._schedule_fresh_on_open = True
@@ -3091,9 +4013,9 @@ class OptionsSpreadStrategyManager:
                 self._sync_session_window_locked()
             self._reconcile_tsl_state_locked()
 
-            # Priority 0.75: Trading Time Window Enforcement (IST, 12-hour AM/PM)
+            # Priority 0.75: Trading Time Window Enforcement (IST, 12-hour AM/PM + day filter)
             sched = evaluate_schedule_window(
-                self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time
+                self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time, cfg.schedule_days
             )
             if self.running and cfg.schedule_enabled:
                 if not sched["in_window"]:
@@ -3306,6 +4228,7 @@ class OptionsSpreadStrategyManager:
                         cfg.schedule_enabled if cfg else False,
                         cfg.schedule_start_time if cfg else "12:30 AM",
                         cfg.schedule_stop_time if cfg else "01:30 PM",
+                        cfg.schedule_days if cfg else "all",
                     ),
                     "exit_on_stop": bool(cfg.schedule_exit_on_stop) if cfg else True,
                 },

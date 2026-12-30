@@ -277,6 +277,36 @@ class TestScheduleLifecycle(unittest.TestCase):
             self.assertFalse(stopped["running"])
             self.assertEqual(stopped["status"], "STOPPED")
 
+    def test_schedule_days_filter_and_overnight_boundary(self):
+        # 2026-12-25 is Friday, 2026-12-26 is Saturday, 2026-12-27 is Sunday, 2026-12-28 is Monday
+        # 1) Intraday Mon-Fri (06:00 PM -> 10:00 PM IST)
+        w_fri = evaluate_schedule_window(_ist_ts(2026, 12, 25, 19, 0), True, "06:00 PM", "10:00 PM", "weekdays")
+        self.assertTrue(w_fri["in_window"])
+        self.assertTrue(w_fri["day_allowed"])
+        w_sat = evaluate_schedule_window(_ist_ts(2026, 12, 26, 19, 0), True, "06:00 PM", "10:00 PM", "weekdays")
+        self.assertFalse(w_sat["in_window"])
+        self.assertFalse(w_sat["day_allowed"])
+        w_sat_wknd = evaluate_schedule_window(_ist_ts(2026, 12, 26, 19, 0), True, "06:00 PM", "10:00 PM", "weekends")
+        self.assertTrue(w_sat_wknd["in_window"])
+        self.assertTrue(w_sat_wknd["day_allowed"])
+        w_mon_wknd = evaluate_schedule_window(_ist_ts(2026, 12, 28, 19, 0), True, "06:00 PM", "10:00 PM", "weekends")
+        self.assertFalse(w_mon_wknd["in_window"])
+
+        # 2) Overnight weekday window (11:00 PM -> 12:30 PM IST):
+        # Friday 11:30 PM -> Saturday 02:00 AM MUST STAY ALLOWED (started on Friday!)
+        w_fri_late = evaluate_schedule_window(_ist_ts(2026, 12, 25, 23, 30), True, "11:00 PM", "12:30 PM", "weekdays")
+        self.assertTrue(w_fri_late["in_window"])
+        w_sat_early = evaluate_schedule_window(_ist_ts(2026, 12, 26, 2, 0), True, "11:00 PM", "12:30 PM", "weekdays")
+        self.assertTrue(w_sat_early["in_window"])
+        # Saturday 11:30 PM -> Sunday 02:00 AM MUST BE BLOCKED for weekdays!
+        w_sat_late = evaluate_schedule_window(_ist_ts(2026, 12, 26, 23, 30), True, "11:00 PM", "12:30 PM", "weekdays")
+        self.assertFalse(w_sat_late["in_window"])
+        w_sun_early = evaluate_schedule_window(_ist_ts(2026, 12, 27, 2, 0), True, "11:00 PM", "12:30 PM", "weekdays")
+        self.assertFalse(w_sun_early["in_window"])
+        # "all" allows every day
+        w_sat_all = evaluate_schedule_window(_ist_ts(2026, 12, 26, 23, 30), True, "11:00 PM", "12:30 PM", "all")
+        self.assertTrue(w_sat_all["in_window"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
