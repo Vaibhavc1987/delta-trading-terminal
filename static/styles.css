@@ -7416,6 +7416,123 @@ a:focus-visible {
   cursor: not-allowed;
 }
 
+.qc-draw-long:hover {
+  border-color: #22c58b;
+  color: #34d399;
+}
+
+.qc-draw-long.active {
+  background: #10b981;
+  border-color: #10b981;
+  color: #04140e;
+}
+
+.qc-draw-short:hover {
+  border-color: #ef5b67;
+  color: #f87171;
+}
+
+.qc-draw-short.active {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #1c0406;
+}
+
+.fut-draw-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 3px;
+  height: 21px;
+  background: #090e16;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.fut-draw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--txt-main);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fut-draw-btn:hover {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.fut-draw-btn.active {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: #060a10;
+}
+
+.fut-draw-long:hover {
+  border-color: #22c58b;
+  color: #34d399;
+}
+
+.fut-draw-long.active {
+  background: #10b981;
+  border-color: #10b981;
+  color: #04140e;
+}
+
+.fut-draw-short:hover {
+  border-color: #ef5b67;
+  color: #f87171;
+}
+
+.fut-draw-short.active {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #1c0406;
+}
+
+.fut-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 17px;
+  min-width: 19px;
+  padding: 0 3px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--txt-main);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fut-icon-btn:hover:not(:disabled) {
+  border-color: #f87171;
+  color: #f87171;
+}
+
+.fut-icon-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.fut-clr-btn {
+  letter-spacing: 0.03em;
+}
+
 .qc-clr-btn {
   letter-spacing: 0.04em;
 }

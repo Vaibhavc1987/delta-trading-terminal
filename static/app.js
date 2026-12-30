@@ -176,6 +176,7 @@
     wlModel: loadSavedModel(),
     ticketSymbol: null,
     overlayMode: "selected",
+    futDrawMode: null, // null | "trendline" | "long_pos" | "short_pos"
     bridgeMode: "auto", // "auto" | "direct" | "mcp"
     execMode: "paper",  // "paper" | "live"
     side: "buy",
@@ -260,7 +261,7 @@
     quickChart: {
       layoutCount: 2,
       activePaneIdx: 0,
-      drawMode: null, // null | "trendline"
+      drawMode: null, // null | "trendline" | "long_pos" | "short_pos"
       drawColor: "#f5a623",
       drawWidth: 2,
       inited: false,
@@ -312,6 +313,33 @@
       pane.chart.setSupertrends(state.supertrends || []);
       pane.chart.setVwaps(state.vwaps || []);
       pane.chart.setVolumeProfiles(state.volumeProfiles || []);
+      pane.chart.setDrawStyle({ color: state.quickChart.drawColor || "#f5a623", width: state.quickChart.drawWidth || 2 });
+      pane.chart.setDrawingCallbacks({
+        onDrawingsChange: (lines) => {
+          saveQuickChartTrendlinesForSymbol(pane.symbol, lines);
+          syncSymbolDrawingsAcrossCharts(pane.symbol, pane.chart);
+          syncFutDrawToolbar();
+        },
+        onPositionDrawingsChange: (positions) => {
+          savePositionDrawingsForSymbol(pane.symbol, positions);
+          syncSymbolDrawingsAcrossCharts(pane.symbol, pane.chart);
+          syncFutDrawToolbar();
+        },
+        onDrawingSelect: (sel) => {
+          if (sel) {
+            state.panes.forEach((other) => {
+              if (other.index !== pane.index && other.chart?.hasSelectedDrawing?.()) {
+                other.chart.selectTrendline(null);
+                other.chart.selectPositionDrawing(null);
+              }
+            });
+          }
+          syncFutDrawToolbar();
+        },
+        onDrawModeChange: (mode) => {
+          setFutDrawMode(mode);
+        },
+      });
     });
     chart = state.panes[0].chart;
     syncMaIndicatorsToCharts();
@@ -485,6 +513,7 @@
     }
 
     syncActivePaneToState();
+    syncFutDrawToolbar();
   }
 
   function formatChartTitle(pane) {
@@ -935,10 +964,14 @@
         pane.productMeta = data.product || null;
         pane.chart.setResolution(pane.resolution);
         pane.chart.setData(pane.candles, [], null, false);
+        pane.chart.setTrendlines(loadQuickChartTrendlinesForSymbol(pane.symbol));
+        pane.chart.setPositionDrawings(loadPositionDrawingsForSymbol(pane.symbol));
+        pane.chart.setDrawMode(state.futDrawMode);
         updateTileHeader(pane);
         if (paneIdx === state.activePaneIdx) {
           showChartBanner(`BACKEND MODEL MISMATCH (expected ${reqModel}, got ${data.analysis.model}) — restart server`);
           syncActivePaneToState();
+          syncFutDrawToolbar();
         }
         return;
       }
@@ -959,6 +992,9 @@
       pane.chart.setResolution(pane.resolution);
       pane.chart.setStrategySeries?.(null);
       pane.chart.setData(pane.candles, allPatterns, pane.selectedPattern, false);
+      pane.chart.setTrendlines(loadQuickChartTrendlinesForSymbol(pane.symbol));
+      pane.chart.setPositionDrawings(loadPositionDrawingsForSymbol(pane.symbol));
+      pane.chart.setDrawMode(state.futDrawMode);
       const baselineChanged = snapshotPaneAlgoBaselineIfChanged(pane);
       syncPaneTradeOverlays(pane);
       updateTileHeader(pane);
@@ -966,6 +1002,7 @@
       if (paneIdx === state.activePaneIdx) {
         hideChartBanner();
         syncActivePaneToState();
+        syncFutDrawToolbar();
         document.getElementById("scanMeta").textContent = `${data.source_used} · ${data.scan_ms}ms`;
       }
 
@@ -2971,6 +3008,7 @@
     document.getElementById("btnYCompress").addEventListener("click", () => chart.zoomY(1.14));
     document.getElementById("btnYAuto").addEventListener("click", () => chart.resetYScale());
     document.getElementById("btnZoomFit").addEventListener("click", () => chart.fitToRecent());
+    bindFutDrawUI();
 
     // Blotter tabs
     document.querySelectorAll(".btab").forEach((tab) => {
@@ -3848,12 +3886,24 @@
         } else {
           closeQuickChartModal();
         }
-      } else if ((e.key === "Delete" || e.key === "Backspace") && isQuickChartOpen()) {
+      } else if (e.key === "Delete" || e.key === "Backspace") {
         const tag = (document.activeElement?.tagName || "").toUpperCase();
         if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") {
-          const targetIdx = getQuickChartSelectedPaneIdx();
-          if (targetIdx >= 0 && state.quickChart.panes[targetIdx]?.chart?.deleteSelectedTrendline?.()) {
-            e.preventDefault();
+          if (isQuickChartOpen()) {
+            const targetIdx = getQuickChartSelectedPaneIdx();
+            if (targetIdx >= 0 && state.quickChart.panes[targetIdx]?.chart?.deleteSelectedDrawing?.()) {
+              syncQuickChartDrawToolbar();
+              e.preventDefault();
+            }
+          } else if (state.activeView === "futures") {
+            const anyModalOpen = Array.from(document.querySelectorAll(".bb-modal-backdrop")).some((m) => !m.classList.contains("hidden"));
+            if (!anyModalOpen) {
+              const targetIdx = getMainSelectedPaneIdx();
+              if (targetIdx >= 0 && state.panes[targetIdx]?.chart?.deleteSelectedDrawing?.()) {
+                syncFutDrawToolbar();
+                e.preventDefault();
+              }
+            }
           }
         }
       } else if (e.key === "Escape") {
@@ -3877,6 +3927,24 @@
           if (consumed) {
             e.preventDefault();
             return;
+          }
+        } else if (state.activeView === "futures") {
+          const anyModalOpen = Array.from(document.querySelectorAll(".bb-modal-backdrop")).some((m) => !m.classList.contains("hidden"));
+          if (!anyModalOpen) {
+            let consumed = false;
+            for (let i = 0; i < state.layoutCount; i++) {
+              if (state.panes[i]?.chart?.cancelActiveDrawing?.()) {
+                consumed = true;
+              }
+            }
+            if (state.futDrawMode) {
+              setFutDrawMode(null);
+              consumed = true;
+            }
+            if (consumed) {
+              e.preventDefault();
+              return;
+            }
           }
         }
         closeQuickChartModal();
@@ -10398,6 +10466,7 @@
   // F7 // REAL-TIME ON-DEMAND CHART POPUP (ZERO BACKGROUND WORK WHEN CLOSED)
   // =========================================================================
   const QC_TRENDLINES_KEY = "delta_qchart_trendlines_v1";
+  const CHART_POS_DRAWINGS_KEY = "delta_chart_pos_drawings_v1";
 
   function normalizeQuickChartDrawingKey(sym) {
     const s = String(sym || "").trim().toUpperCase();
@@ -10435,9 +10504,120 @@
     } catch (_) {}
   }
 
+  function loadPositionDrawingsMap() {
+    try {
+      const raw = localStorage.getItem(CHART_POS_DRAWINGS_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function loadPositionDrawingsForSymbol(sym) {
+    const key = normalizeQuickChartDrawingKey(sym);
+    if (!key) return [];
+    const map = loadPositionDrawingsMap();
+    return Array.isArray(map[key]) ? map[key] : [];
+  }
+
+  function savePositionDrawingsForSymbol(sym, list) {
+    const key = normalizeQuickChartDrawingKey(sym);
+    if (!key) return;
+    try {
+      const map = loadPositionDrawingsMap();
+      if (Array.isArray(list) && list.length > 0) {
+        map[key] = list;
+      } else {
+        delete map[key];
+      }
+      localStorage.setItem(CHART_POS_DRAWINGS_KEY, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function syncSymbolDrawingsAcrossCharts(sym, sourceChart) {
+    const key = normalizeQuickChartDrawingKey(sym);
+    if (!key) return;
+    const lines = loadQuickChartTrendlinesForSymbol(key);
+    const positions = loadPositionDrawingsForSymbol(key);
+    const allPanes = [...(state.panes || []), ...(state.quickChart?.panes || [])];
+    for (const p of allPanes) {
+      if (!p || !p.chart || p.chart === sourceChart) continue;
+      if (normalizeQuickChartDrawingKey(p.symbol) !== key) continue;
+      p.chart.setTrendlines(lines);
+      p.chart.setPositionDrawings(positions);
+    }
+    syncFutDrawToolbar();
+    syncQuickChartDrawToolbar();
+  }
+
+  function getMainSelectedPaneIdx() {
+    for (let i = 0; i < state.panes.length; i++) {
+      if (state.panes[i]?.chart?.hasSelectedDrawing?.()) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function syncFutDrawToolbar() {
+    const mode = state.futDrawMode;
+    const setModeBtn = (id, active) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.toggle("active", active);
+      el.setAttribute("aria-pressed", active ? "true" : "false");
+    };
+    setModeBtn("btnFutDrawTrendline", mode === "trendline");
+    setModeBtn("btnFutDrawLongPos", mode === "long_pos");
+    setModeBtn("btnFutDrawShortPos", mode === "short_pos");
+
+    const selIdx = getMainSelectedPaneIdx();
+    const btnDel = document.getElementById("btnFutDelDrawing");
+    if (btnDel) btnDel.disabled = selIdx < 0;
+
+    const btnClr = document.getElementById("btnFutClearDrawings");
+    if (btnClr) {
+      const cnt = state.panes[state.activePaneIdx]?.chart?.getDrawingsCount?.() || 0;
+      btnClr.disabled = cnt === 0;
+    }
+  }
+
+  function setFutDrawMode(mode) {
+    const next = mode === "trendline" || mode === "long_pos" || mode === "short_pos" ? mode : null;
+    state.futDrawMode = next;
+    state.panes.forEach((p) => {
+      p.chart?.setDrawMode?.(next);
+    });
+    syncFutDrawToolbar();
+  }
+
+  function bindFutDrawUI() {
+    document.getElementById("btnFutDrawTrendline")?.addEventListener("click", () => {
+      setFutDrawMode(state.futDrawMode === "trendline" ? null : "trendline");
+    });
+    document.getElementById("btnFutDrawLongPos")?.addEventListener("click", () => {
+      setFutDrawMode(state.futDrawMode === "long_pos" ? null : "long_pos");
+    });
+    document.getElementById("btnFutDrawShortPos")?.addEventListener("click", () => {
+      setFutDrawMode(state.futDrawMode === "short_pos" ? null : "short_pos");
+    });
+    document.getElementById("btnFutDelDrawing")?.addEventListener("click", () => {
+      const selIdx = getMainSelectedPaneIdx();
+      const targetIdx = selIdx >= 0 ? selIdx : state.activePaneIdx;
+      state.panes[targetIdx]?.chart?.deleteSelectedDrawing?.();
+      syncFutDrawToolbar();
+    });
+    document.getElementById("btnFutClearDrawings")?.addEventListener("click", () => {
+      state.panes[state.activePaneIdx]?.chart?.clearAllDrawings?.();
+      syncFutDrawToolbar();
+    });
+    syncFutDrawToolbar();
+  }
+
   function getQuickChartSelectedPaneIdx() {
     for (let i = 0; i < state.quickChart.panes.length; i++) {
-      if (state.quickChart.panes[i]?.chart?.getSelectedTrendline?.()) {
+      if (state.quickChart.panes[i]?.chart?.hasSelectedDrawing?.()) {
         return i;
       }
     }
@@ -10445,17 +10625,22 @@
   }
 
   function syncQuickChartDrawToolbar() {
-    const btnDraw = document.getElementById("btnQcDrawTrendline");
-    const isDrawing = state.quickChart.drawMode === "trendline";
-    if (btnDraw) {
-      btnDraw.classList.toggle("active", isDrawing);
-      btnDraw.setAttribute("aria-pressed", isDrawing ? "true" : "false");
-    }
+    const mode = state.quickChart.drawMode;
+    const setModeBtn = (id, active) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.toggle("active", active);
+      el.setAttribute("aria-pressed", active ? "true" : "false");
+    };
+    setModeBtn("btnQcDrawTrendline", mode === "trendline");
+    setModeBtn("btnQcDrawLongPos", mode === "long_pos");
+    setModeBtn("btnQcDrawShortPos", mode === "short_pos");
 
     const selIdx = getQuickChartSelectedPaneIdx();
     const activeIdx = selIdx >= 0 ? selIdx : state.quickChart.activePaneIdx;
     const activeChart = state.quickChart.panes[activeIdx]?.chart || null;
     const sel = activeChart?.getSelectedTrendline?.() || null;
+    const hasAnySel = Boolean(activeChart?.hasSelectedDrawing?.());
     const effColor = String(sel?.color || state.quickChart.drawColor || "#f5a623").toLowerCase();
     const effWidth = Number(sel?.width || state.quickChart.drawWidth || 2);
 
@@ -10471,10 +10656,10 @@
     });
 
     const btnDel = document.getElementById("btnQcDelDrawing");
-    if (btnDel) btnDel.disabled = !sel;
+    if (btnDel) btnDel.disabled = !hasAnySel;
     const btnClr = document.getElementById("btnQcClearDrawings");
     if (btnClr) {
-      const cnt = state.quickChart.panes[state.quickChart.activePaneIdx]?.chart?.getTrendlines?.().length || 0;
+      const cnt = state.quickChart.panes[state.quickChart.activePaneIdx]?.chart?.getDrawingsCount?.() || 0;
       btnClr.disabled = cnt === 0;
     }
   }
@@ -10489,7 +10674,7 @@
   }
 
   function setQuickChartDrawMode(mode) {
-    const next = mode === "trendline" ? "trendline" : null;
+    const next = mode === "trendline" || mode === "long_pos" || mode === "short_pos" ? mode : null;
     state.quickChart.drawMode = next;
     state.quickChart.panes.forEach((p) => {
       p.chart?.setDrawMode?.(next);
@@ -10600,13 +10785,20 @@
       pane.chart.setDrawingCallbacks({
         onDrawingsChange: (lines) => {
           saveQuickChartTrendlinesForSymbol(pane.symbol, lines);
+          syncSymbolDrawingsAcrossCharts(pane.symbol, pane.chart);
+          setQuickChartActivePane(idx);
+        },
+        onPositionDrawingsChange: (positions) => {
+          savePositionDrawingsForSymbol(pane.symbol, positions);
+          syncSymbolDrawingsAcrossCharts(pane.symbol, pane.chart);
           setQuickChartActivePane(idx);
         },
         onDrawingSelect: (sel) => {
           if (sel) {
             state.quickChart.panes.forEach((other, j) => {
-              if (j !== idx && other.chart?.getSelectedTrendline?.()) {
+              if (j !== idx && other.chart?.hasSelectedDrawing?.()) {
                 other.chart.selectTrendline(null);
+                other.chart.selectPositionDrawing(null);
               }
             });
             setQuickChartActivePane(idx);
@@ -10688,6 +10880,7 @@
         pane.chart.setData(candles, [], null, false);
         pane.chart.setDrawStyle({ color: state.quickChart.drawColor, width: state.quickChart.drawWidth });
         pane.chart.setTrendlines(loadQuickChartTrendlinesForSymbol(pane.symbol));
+        pane.chart.setPositionDrawings(loadPositionDrawingsForSymbol(pane.symbol));
         pane.chart.setDrawMode(state.quickChart.drawMode);
       }
       syncQuickChartDrawToolbar();
@@ -10960,6 +11153,14 @@
       setQuickChartDrawMode(state.quickChart.drawMode === "trendline" ? null : "trendline");
     });
 
+    document.getElementById("btnQcDrawLongPos")?.addEventListener("click", () => {
+      setQuickChartDrawMode(state.quickChart.drawMode === "long_pos" ? null : "long_pos");
+    });
+
+    document.getElementById("btnQcDrawShortPos")?.addEventListener("click", () => {
+      setQuickChartDrawMode(state.quickChart.drawMode === "short_pos" ? null : "short_pos");
+    });
+
     document.querySelectorAll("[data-qc-color]").forEach((sw) => {
       sw.addEventListener("click", () => applyQuickChartDrawStyle({ color: sw.dataset.qcColor }));
     });
@@ -10977,13 +11178,13 @@
     document.getElementById("btnQcDelDrawing")?.addEventListener("click", () => {
       const selIdx = getQuickChartSelectedPaneIdx();
       const targetIdx = selIdx >= 0 ? selIdx : state.quickChart.activePaneIdx;
-      state.quickChart.panes[targetIdx]?.chart?.deleteSelectedTrendline?.();
+      state.quickChart.panes[targetIdx]?.chart?.deleteSelectedDrawing?.();
       syncQuickChartDrawToolbar();
     });
 
     document.getElementById("btnQcClearDrawings")?.addEventListener("click", () => {
       const pane = state.quickChart.panes[state.quickChart.activePaneIdx];
-      pane?.chart?.clearTrendlines?.();
+      pane?.chart?.clearAllDrawings?.();
       syncQuickChartDrawToolbar();
     });
 

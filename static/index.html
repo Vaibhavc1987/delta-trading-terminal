@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261230d" />
+  <link rel="stylesheet" href="/styles.css?v=20261230e" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -285,6 +285,38 @@
             <button class="mini-btn" id="btnToggleChartAlgo" title="Enable/Disable Algo Auto-Execution on the Active Chart">AUTO: OFF</button>
             <button class="mini-btn active-toggle" id="btnToggleOneClick" title="Show/Hide One-Click Buy/Sell & Lots Bar on Charts">1-CLICK: ON</button>
             <button class="mini-btn active-toggle" id="btnToggleTradeOverlays" title="Show/Hide Positions & Open Orders on Chart (Drag TP/SL lines to edit)">POS/ORD: ON</button>
+            <div class="fut-draw-bar" id="futDrawBar" role="toolbar" aria-label="Chart drawing tools">
+              <button class="fut-draw-btn" id="btnFutDrawTrendline" type="button" aria-pressed="false" title="Draw Trendline on active chart">
+                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+                  <line x1="2.5" y1="13" x2="13.5" y2="3"></line>
+                  <circle cx="2.5" cy="13" r="1.4" fill="currentColor" stroke="none"></circle>
+                  <circle cx="13.5" cy="3" r="1.4" fill="currentColor" stroke="none"></circle>
+                </svg>
+                <span>TL</span>
+              </button>
+              <button class="fut-draw-btn fut-draw-long" id="btnFutDrawLongPos" type="button" aria-pressed="false" title="Draw Long Position (Risk/Reward)">
+                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" aria-hidden="true">
+                  <rect x="2" y="2.5" width="12" height="5.5" rx="0.8" fill="rgba(34,197,139,0.35)" stroke="#22c58b" stroke-width="1.2"></rect>
+                  <rect x="2" y="8" width="12" height="5.5" rx="0.8" fill="rgba(239,91,103,0.35)" stroke="#ef5b67" stroke-width="1.2"></rect>
+                  <line x1="2" y1="8" x2="14" y2="8" stroke="#f8fafc" stroke-width="1.2"></line>
+                </svg>
+                <span>LONG</span>
+              </button>
+              <button class="fut-draw-btn fut-draw-short" id="btnFutDrawShortPos" type="button" aria-pressed="false" title="Draw Short Position (Risk/Reward)">
+                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" aria-hidden="true">
+                  <rect x="2" y="2.5" width="12" height="5.5" rx="0.8" fill="rgba(239,91,103,0.35)" stroke="#ef5b67" stroke-width="1.2"></rect>
+                  <rect x="2" y="8" width="12" height="5.5" rx="0.8" fill="rgba(34,197,139,0.35)" stroke="#22c58b" stroke-width="1.2"></rect>
+                  <line x1="2" y1="8" x2="14" y2="8" stroke="#f8fafc" stroke-width="1.2"></line>
+                </svg>
+                <span>SHORT</span>
+              </button>
+              <button class="fut-icon-btn" id="btnFutDelDrawing" type="button" disabled title="Delete selected drawing (Del)" aria-label="Delete selected drawing">
+                <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 4h11M6 4V2.5h4V4M4.5 4l.7 9.5h5.6l.7-9.5"></path>
+                </svg>
+              </button>
+              <button class="fut-icon-btn fut-clr-btn" id="btnFutClearDrawings" type="button" disabled title="Clear all drawings on active chart">CLR</button>
+            </div>
             <button class="mini-btn" id="btnFutMaIndicators" type="button" title="Add / Edit Chart Indicators (Moving Averages, Supertrend &amp; VWAP)">fx IND</button>
             <button class="mini-btn" id="btnZoomIn" title="Horizontal Zoom In">+</button>
             <button class="mini-btn" id="btnZoomOut" title="Horizontal Zoom Out">−</button>
@@ -2302,6 +2334,22 @@
               </svg>
               <span>TRENDLINE</span>
             </button>
+            <button class="qc-draw-btn qc-draw-long" id="btnQcDrawLongPos" type="button" aria-pressed="false" title="Draw Long Position (Risk/Reward)">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="5.5" rx="0.8" fill="rgba(34,197,139,0.35)" stroke="#22c58b" stroke-width="1.2"></rect>
+                <rect x="2" y="8" width="12" height="5.5" rx="0.8" fill="rgba(239,91,103,0.35)" stroke="#ef5b67" stroke-width="1.2"></rect>
+                <line x1="2" y1="8" x2="14" y2="8" stroke="#f8fafc" stroke-width="1.2"></line>
+              </svg>
+              <span>LONG</span>
+            </button>
+            <button class="qc-draw-btn qc-draw-short" id="btnQcDrawShortPos" type="button" aria-pressed="false" title="Draw Short Position (Risk/Reward)">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="5.5" rx="0.8" fill="rgba(239,91,103,0.35)" stroke="#ef5b67" stroke-width="1.2"></rect>
+                <rect x="2" y="8" width="12" height="5.5" rx="0.8" fill="rgba(34,197,139,0.35)" stroke="#22c58b" stroke-width="1.2"></rect>
+                <line x1="2" y1="8" x2="14" y2="8" stroke="#f8fafc" stroke-width="1.2"></line>
+              </svg>
+              <span>SHORT</span>
+            </button>
             <div class="qc-color-group" aria-label="Trendline color">
               <button class="qc-swatch active" type="button" data-qc-color="#f5a623" style="--sw:#f5a623" title="Amber" aria-label="Amber"></button>
               <button class="qc-swatch" type="button" data-qc-color="#38bdf8" style="--sw:#38bdf8" title="Cyan" aria-label="Cyan"></button>
@@ -2316,12 +2364,12 @@
               <button class="qc-seg-btn" type="button" data-qc-width="3" title="3px medium line">3px</button>
               <button class="qc-seg-btn" type="button" data-qc-width="5" title="5px bold line">5px</button>
             </div>
-            <button class="qc-icon-btn" id="btnQcDelDrawing" type="button" disabled title="Delete selected trendline (Del)" aria-label="Delete selected trendline">
+            <button class="qc-icon-btn" id="btnQcDelDrawing" type="button" disabled title="Delete selected drawing (Del)" aria-label="Delete selected drawing">
               <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M2.5 4h11M6 4V2.5h4V4M4.5 4l.7 9.5h5.6l.7-9.5"></path>
               </svg>
             </button>
-            <button class="qc-icon-btn qc-clr-btn" id="btnQcClearDrawings" type="button" disabled title="Clear all trendlines on active chart">CLR</button>
+            <button class="qc-icon-btn qc-clr-btn" id="btnQcClearDrawings" type="button" disabled title="Clear all drawings on active chart">CLR</button>
           </div>
           <button class="qc-draw-btn qc-ma-btn" id="btnQcMaIndicators" type="button" title="Add / Edit Chart Indicators (Moving Averages, Supertrend &amp; VWAP)">
             <span>fx INDICATORS</span>
@@ -2719,7 +2767,7 @@
     </div>
   </div>
 
-  <script src="/chart.js?v=20261230d"></script>
-  <script src="/app.js?v=20261230d"></script>
+  <script src="/chart.js?v=20261230e"></script>
+  <script src="/app.js?v=20261230e"></script>
 </body>
 </html>

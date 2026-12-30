@@ -55,11 +55,19 @@
       this.trendlines = []; // { id, t1, p1, t2, p2, color, width }
       this.selectedTrendlineId = null;
       this.hoveredTrendline = null; // { id, part: "p1" | "p2" | "line" }
-      this.drawMode = null; // null | "trendline"
+      this.drawMode = null; // null | "trendline" | "long_pos" | "short_pos"
       this.drawStyle = { color: "#f5a623", width: 2 };
       this._draftLine = null; // { t1, p1, t2, p2, startPxX, startPxY, dragged }
       this._tlDrag = { active: false, id: null, part: null, startX: 0, startY: 0, orig: null };
+
+      // Interactive Long/Short Position Risk-Reward Drawings (persisted per symbol)
+      this.positionDrawings = []; // { id, side: "long"|"short", t1, t2, entry, target, stop }
+      this.selectedPositionId = null;
+      this.hoveredPosition = null; // { id, part: "target"|"stop"|"entry"|"left"|"right"|"body" }
+      this._posDrag = { active: false, id: null, part: null, startX: 0, startY: 0, orig: null };
+
       this._onDrawingsChange = () => {};
+      this._onPositionDrawingsChange = () => {};
       this._onDrawingSelect = () => {};
       this._onDrawModeChange = () => {};
 
@@ -919,8 +927,9 @@
       ctx.restore();
     }
 
-    setDrawingCallbacks({ onDrawingsChange, onDrawingSelect, onDrawModeChange } = {}) {
+    setDrawingCallbacks({ onDrawingsChange, onPositionDrawingsChange, onDrawingSelect, onDrawModeChange } = {}) {
       if (typeof onDrawingsChange === "function") this._onDrawingsChange = onDrawingsChange;
+      if (typeof onPositionDrawingsChange === "function") this._onPositionDrawingsChange = onPositionDrawingsChange;
       if (typeof onDrawingSelect === "function") this._onDrawingSelect = onDrawingSelect;
       if (typeof onDrawModeChange === "function") this._onDrawModeChange = onDrawModeChange;
     }
@@ -963,12 +972,14 @@
     }
 
     setDrawMode(mode) {
-      const next = mode === "trendline" ? "trendline" : null;
+      const next = mode === "trendline" || mode === "long_pos" || mode === "short_pos" ? mode : null;
       this.drawMode = next;
       if (!next) {
         this._draftLine = null;
       } else {
+        this._draftLine = null;
         this.hoveredTrendline = null;
+        this.hoveredPosition = null;
       }
       this.canvas.style.cursor = "crosshair";
       this.render();
@@ -1004,10 +1015,112 @@
     selectTrendline(id) {
       const nextId = id ? String(id) : null;
       if (nextId && !this.trendlines.some((l) => l.id === nextId)) return;
-      if (this.selectedTrendlineId === nextId) return;
+      if (this.selectedTrendlineId === nextId && (!nextId || !this.selectedPositionId)) return;
       this.selectedTrendlineId = nextId;
+      if (nextId) this.selectedPositionId = null;
       this._onDrawingSelect(this.getSelectedTrendline());
       this.render();
+    }
+
+    setPositionDrawings(list) {
+      const clean = [];
+      if (Array.isArray(list)) {
+        for (const p of list) {
+          if (!p) continue;
+          const side = p.side === "short" ? "short" : "long";
+          const t1 = Number(p.t1);
+          const t2 = Number(p.t2);
+          const entry = Number(p.entry);
+          const target = Number(p.target);
+          const stop = Number(p.stop);
+          if (!isFinite(t1) || !isFinite(t2) || !isFinite(entry) || !isFinite(target) || !isFinite(stop)) continue;
+          if (entry <= 0 || target <= 0 || stop <= 0) continue;
+          const loT = Math.min(t1, t2);
+          const hiT = Math.max(t1, t2);
+          if (hiT <= loT) continue;
+          if (side === "long" && !(target > entry && entry > stop)) continue;
+          if (side === "short" && !(stop > entry && entry > target)) continue;
+          clean.push({
+            id: String(p.id || `pos_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
+            side,
+            t1: loT,
+            t2: hiT,
+            entry,
+            target,
+            stop,
+          });
+        }
+      }
+      this.positionDrawings = clean;
+      if (this.selectedPositionId && !this.positionDrawings.some((p) => p.id === this.selectedPositionId)) {
+        this.selectedPositionId = null;
+      }
+      this._posDrag.active = false;
+      this.render();
+    }
+
+    getPositionDrawings() {
+      return this.positionDrawings.map((p) => ({ ...p }));
+    }
+
+    getSelectedPositionDrawing() {
+      if (!this.selectedPositionId) return null;
+      const found = this.positionDrawings.find((p) => p.id === this.selectedPositionId);
+      return found ? { ...found } : null;
+    }
+
+    selectPositionDrawing(id) {
+      const nextId = id ? String(id) : null;
+      if (nextId && !this.positionDrawings.some((p) => p.id === nextId)) return;
+      if (this.selectedPositionId === nextId && (!nextId || !this.selectedTrendlineId)) return;
+      this.selectedPositionId = nextId;
+      if (nextId) this.selectedTrendlineId = null;
+      const sel = this.getSelectedPositionDrawing();
+      this._onDrawingSelect(sel ? { kind: "position", ...sel } : null);
+      this.render();
+    }
+
+    deleteSelectedPositionDrawing() {
+      if (!this.selectedPositionId) return false;
+      const before = this.positionDrawings.length;
+      this.positionDrawings = this.positionDrawings.filter((p) => p.id !== this.selectedPositionId);
+      if (this.positionDrawings.length === before) return false;
+      this.selectedPositionId = null;
+      this.hoveredPosition = null;
+      this._onDrawingSelect(null);
+      this._onPositionDrawingsChange(this.getPositionDrawings(), null);
+      this.render();
+      return true;
+    }
+
+    deleteSelectedDrawing() {
+      return this.deleteSelectedPositionDrawing() || this.deleteSelectedTrendline();
+    }
+
+    clearPositionDrawings() {
+      if (!this.positionDrawings.length) return;
+      this.positionDrawings = [];
+      this.selectedPositionId = null;
+      this.hoveredPosition = null;
+      this._posDrag.active = false;
+      this._onDrawingSelect(null);
+      this._onPositionDrawingsChange([], null);
+      this.render();
+    }
+
+    clearAllDrawings() {
+      const hadTl = this.trendlines.length > 0 || Boolean(this._draftLine);
+      const hadPos = this.positionDrawings.length > 0;
+      if (hadTl) this.clearTrendlines();
+      if (hadPos) this.clearPositionDrawings();
+    }
+
+    getDrawingsCount() {
+      return this.trendlines.length + this.positionDrawings.length;
+    }
+
+    hasSelectedDrawing() {
+      return Boolean(this.selectedTrendlineId || this.selectedPositionId);
     }
 
     deleteSelectedTrendline() {
@@ -1044,8 +1157,9 @@
         this.render();
         return true;
       }
-      if (this.selectedTrendlineId) {
+      if (this.selectedTrendlineId || this.selectedPositionId) {
         this.selectedTrendlineId = null;
+        this.selectedPositionId = null;
         this._onDrawingSelect(null);
         this.render();
         return true;
@@ -1249,6 +1363,228 @@
           ctx.arc(ax, ay, 4, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
+        }
+      }
+
+      ctx.restore();
+    }
+
+    _placePositionDrawing(side, mx, my) {
+      const isShort = side === "short";
+      const entry = roundToCleanPrice(this._priceForY(my));
+      if (!isFinite(entry) || entry <= 0) return;
+
+      const plotSpan = Math.max(entry * 0.005, (this._plot.pMax || 0) - (this._plot.pMin || 0));
+      let risk = roundToCleanPrice(Math.max(entry * 0.001, Math.min(entry * 0.04, plotSpan * 0.14)));
+      if (!isFinite(risk) || risk <= 0) risk = entry * 0.005;
+      const minStep = Math.max(1e-6, entry * 0.0005);
+      if (risk < minStep) risk = minStep;
+      const reward = roundToCleanPrice(risk * 2);
+
+      let target;
+      let stop;
+      if (isShort) {
+        stop = roundToCleanPrice(entry + risk);
+        target = roundToCleanPrice(Math.max(entry * 0.001, entry - reward));
+        if (!(stop > entry)) stop = entry + risk;
+        if (!(entry > target)) target = Math.max(entry * 0.001, entry - Math.max(risk, minStep));
+      } else {
+        target = roundToCleanPrice(entry + reward);
+        stop = roundToCleanPrice(Math.max(entry * 0.001, entry - risk));
+        if (!(target > entry)) target = entry + reward;
+        if (!(entry > stop)) stop = Math.max(entry * 0.001, entry - Math.max(risk, minStep));
+      }
+
+      const interval = this._barIntervalSec();
+      const spanBars = Math.max(8, Math.min(28, Math.round(this.viewCount * 0.18)));
+      const t1 = this._timeForX(mx);
+      const t2 = t1 + spanBars * interval;
+
+      const pos = {
+        id: `pos_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        side: isShort ? "short" : "long",
+        t1,
+        t2,
+        entry,
+        target,
+        stop,
+      };
+      this.positionDrawings.push(pos);
+      this.selectedPositionId = pos.id;
+      this.selectedTrendlineId = null;
+      this.hoveredPosition = null;
+      this.drawMode = null;
+      this.canvas.style.cursor = "crosshair";
+      this._onDrawModeChange(null);
+      this._onDrawingSelect({ kind: "position", ...pos });
+      this._onPositionDrawingsChange(this.getPositionDrawings(), pos.id);
+      this.render();
+    }
+
+    _hitTestPositionDrawing(x, y) {
+      if (!this.positionDrawings.length || !this.candles.length || !this._isInPlotArea(x, y)) return null;
+      for (let i = this.positionDrawings.length - 1; i >= 0; i--) {
+        const pos = this.positionDrawings[i];
+        const x1 = this._plotXForTime(pos.t1);
+        const x2 = this._plotXForTime(pos.t2);
+        const left = Math.min(x1, x2);
+        const right = Math.max(x1, x2);
+        const midX = (left + right) / 2;
+        const yE = this._plotYForPrice(pos.entry);
+        const yT = this._plotYForPrice(pos.target);
+        const yS = this._plotYForPrice(pos.stop);
+        const yTop = Math.min(yT, yS);
+        const yBot = Math.max(yT, yS);
+
+        // Anchor circles first (10px radius)
+        if (Math.hypot(x - midX, y - yT) <= 10) return { id: pos.id, part: "target" };
+        if (Math.hypot(x - midX, y - yS) <= 10) return { id: pos.id, part: "stop" };
+        if (Math.hypot(x - left, y - yE) <= 10) return { id: pos.id, part: "left" };
+        if (Math.hypot(x - right, y - yE) <= 10) return { id: pos.id, part: "right" };
+
+        // Horizontal edge lines (7px tolerance)
+        if (x >= left - 6 && x <= right + 6) {
+          if (Math.abs(y - yT) <= 7) return { id: pos.id, part: "target" };
+          if (Math.abs(y - yS) <= 7) return { id: pos.id, part: "stop" };
+          if (Math.abs(y - yE) <= 7) return { id: pos.id, part: "entry" };
+        }
+
+        // Vertical side edges (7px tolerance)
+        if (y >= yTop - 6 && y <= yBot + 6) {
+          if (Math.abs(x - left) <= 7) return { id: pos.id, part: "left" };
+          if (Math.abs(x - right) <= 7) return { id: pos.id, part: "right" };
+        }
+
+        // Box interior drag
+        if (x >= left && x <= right && y >= yTop && y <= yBot) {
+          return { id: pos.id, part: "body" };
+        }
+      }
+      return null;
+    }
+
+    _drawPositionDrawings(ctx, xForBar, yForPrice, padL, plotW, padT, plotH) {
+      if (!this.positionDrawings.length) return;
+      ctx.save();
+      ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+
+      const drawPosPill = (text, cx, cy, bg, borderCol, textCol, alignLeft = false) => {
+        const metrics = ctx.measureText(text);
+        const padX = 6;
+        const pw = Math.ceil(metrics.width + padX * 2);
+        const ph = 16;
+        let px = alignLeft ? cx : cx - pw / 2;
+        let py = cy - ph / 2;
+        const minX = padL + 4;
+        const maxX = padL + plotW - pw - 4;
+        const minY = padT + 2;
+        const maxY = padT + plotH - ph - 2;
+        px = Math.max(minX, Math.min(Math.max(minX, maxX), px));
+        py = Math.max(minY, Math.min(Math.max(minY, maxY), py));
+        drawRoundedRectPath(ctx, px, py, pw, ph, 3);
+        ctx.fillStyle = bg;
+        ctx.fill();
+        if (borderCol) {
+          ctx.strokeStyle = borderCol;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+        ctx.fillStyle = textCol;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, px + padX, py + ph / 2 + 0.5);
+      };
+
+      for (const pos of this.positionDrawings) {
+        const x1 = this._xForTime(pos.t1, xForBar);
+        const x2 = this._xForTime(pos.t2, xForBar);
+        const rx = Math.min(x1, x2);
+        const rw = Math.max(2, Math.abs(x2 - x1));
+        if (rx + rw < padL - 40 || rx > padL + plotW + 40) continue;
+
+        const isLong = pos.side !== "short";
+        const isSel = pos.id === this.selectedPositionId;
+        const isHov = Boolean(this.hoveredPosition && this.hoveredPosition.id === pos.id);
+
+        const yE = yForPrice(pos.entry);
+        const yT = yForPrice(pos.target);
+        const yS = yForPrice(pos.stop);
+
+        // Profit zone rectangle
+        const profTop = Math.min(yE, yT);
+        const profH = Math.max(1, Math.abs(yT - yE));
+        ctx.fillStyle = isSel ? "rgba(34, 197, 139, 0.24)" : isHov ? "rgba(34, 197, 139, 0.20)" : "rgba(34, 197, 139, 0.16)";
+        ctx.fillRect(rx, profTop, rw, profH);
+        ctx.strokeStyle = isSel ? "#34d399" : "rgba(34, 197, 139, 0.85)";
+        ctx.lineWidth = isSel ? 1.4 : 1;
+        ctx.strokeRect(rx + 0.5, profTop + 0.5, Math.max(1, rw - 1), Math.max(1, profH - 1));
+
+        // Loss zone rectangle
+        const lossTop = Math.min(yE, yS);
+        const lossH = Math.max(1, Math.abs(yS - yE));
+        ctx.fillStyle = isSel ? "rgba(239, 91, 103, 0.24)" : isHov ? "rgba(239, 91, 103, 0.20)" : "rgba(239, 91, 103, 0.16)";
+        ctx.fillRect(rx, lossTop, rw, lossH);
+        ctx.strokeStyle = isSel ? "#f87171" : "rgba(239, 91, 103, 0.85)";
+        ctx.lineWidth = isSel ? 1.4 : 1;
+        ctx.strokeRect(rx + 0.5, lossTop + 0.5, Math.max(1, rw - 1), Math.max(1, lossH - 1));
+
+        // Entry divider line
+        ctx.beginPath();
+        ctx.strokeStyle = isSel ? "#ffffff" : "#e2e8f0";
+        ctx.lineWidth = isSel ? 1.75 : 1.4;
+        ctx.moveTo(rx, yE);
+        ctx.lineTo(rx + rw, yE);
+        ctx.stroke();
+
+        // Metrics
+        const rewardPts = Math.abs(pos.target - pos.entry);
+        const riskPts = Math.abs(pos.entry - pos.stop);
+        const rewardPct = pos.entry > 0 ? (rewardPts / pos.entry) * 100 : 0;
+        const riskPct = pos.entry > 0 ? (riskPts / pos.entry) * 100 : 0;
+        const rr = riskPts > 1e-9 ? rewardPts / riskPts : 0;
+
+        const midX = rx + rw / 2;
+        const showOuterPills = isSel || isHov || rw >= 85;
+
+        if (showOuterPills) {
+          const tpLabel = `TP ${formatPrice(pos.target)} (+${rewardPct.toFixed(2)}% · +${formatPrice(rewardPts)})`;
+          const tpY = isLong ? yT - 12 : yT + 12;
+          drawPosPill(tpLabel, midX, tpY, "rgba(6, 78, 59, 0.92)", "#22c58b", "#d1fae5");
+
+          const slLabel = `SL ${formatPrice(pos.stop)} (-${riskPct.toFixed(2)}% · -${formatPrice(riskPts)})`;
+          const slY = isLong ? yS + 12 : yS - 12;
+          drawPosPill(slLabel, midX, slY, "rgba(127, 29, 29, 0.92)", "#ef5b67", "#fee2e2");
+        }
+
+        const entryLabel = `${isLong ? "LONG" : "SHORT"} · ${formatPrice(pos.entry)} · R:R ${rr.toFixed(2)}`;
+        drawPosPill(
+          entryLabel,
+          midX,
+          yE,
+          isSel ? "rgba(30, 41, 59, 0.96)" : "rgba(15, 23, 42, 0.92)",
+          isSel ? "#ffffff" : "#94a3b8",
+          "#f8fafc"
+        );
+
+        // Interactive resize handles when selected or hovered
+        if (isSel || isHov) {
+          const r = isSel ? 4.5 : 3.8;
+          const handles = [
+            [midX, yT, "#22c58b", "target"],
+            [midX, yS, "#ef5b67", "stop"],
+            [rx, yE, "#e2e8f0", "left"],
+            [rx + rw, yE, "#e2e8f0", "right"],
+          ];
+          for (const [hx, hy, col, part] of handles) {
+            const activePart = isHov && this.hoveredPosition.part === part;
+            ctx.beginPath();
+            ctx.fillStyle = activePart ? col : "#ffffff";
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 2;
+            ctx.arc(hx, hy, activePart ? r + 0.8 : r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
         }
       }
 
@@ -1538,6 +1874,57 @@
           return;
         }
 
+        // Priority 1d: Active Long/Short Position handle or body drag
+        if (this._posDrag.active) {
+          const pos = this.positionDrawings.find((p) => p.id === this._posDrag.id);
+          if (pos && this._posDrag.orig) {
+            const orig = this._posDrag.orig;
+            const isLong = pos.side !== "short";
+            const minGap = Math.max(1e-6, Math.abs(orig.entry) * 0.0002);
+            const minDt = Math.max(1, this._barIntervalSec() * 2);
+            const part = this._posDrag.part;
+            let cursor = "grabbing";
+
+            if (part === "target") {
+              const raw = roundToCleanPrice(this._priceForY(this.mouse.y));
+              pos.target = isLong ? Math.max(pos.entry + minGap, raw) : Math.max(1e-6, Math.min(pos.entry - minGap, raw));
+              cursor = "ns-resize";
+            } else if (part === "stop") {
+              const raw = roundToCleanPrice(this._priceForY(this.mouse.y));
+              pos.stop = isLong ? Math.max(1e-6, Math.min(pos.entry - minGap, raw)) : Math.max(pos.entry + minGap, raw);
+              cursor = "ns-resize";
+            } else if (part === "entry") {
+              const raw = roundToCleanPrice(this._priceForY(this.mouse.y));
+              pos.entry = isLong
+                ? Math.max(pos.stop + minGap, Math.min(pos.target - minGap, raw))
+                : Math.max(pos.target + minGap, Math.min(pos.stop - minGap, raw));
+              cursor = "ns-resize";
+            } else if (part === "left") {
+              pos.t1 = Math.min(pos.t2 - minDt, this._timeForX(this.mouse.x));
+              cursor = "ew-resize";
+            } else if (part === "right") {
+              pos.t2 = Math.max(pos.t1 + minDt, this._timeForX(this.mouse.x));
+              cursor = "ew-resize";
+            } else {
+              const dt = this._timeForX(this.mouse.x) - this._timeForX(this._posDrag.startX);
+              let dp = this._priceForY(this.mouse.y) - this._priceForY(this._posDrag.startY);
+              const minOrigPx = Math.min(orig.entry, orig.target, orig.stop);
+              if (minOrigPx + dp <= 1e-6) {
+                dp = 1e-6 - minOrigPx;
+              }
+              pos.t1 = orig.t1 + dt;
+              pos.t2 = orig.t2 + dt;
+              pos.entry = roundToCleanPrice(Math.max(1e-6, orig.entry + dp));
+              pos.target = roundToCleanPrice(Math.max(1e-6, orig.target + dp));
+              pos.stop = roundToCleanPrice(Math.max(1e-6, orig.stop + dp));
+              cursor = "grabbing";
+            }
+            this.canvas.style.cursor = cursor;
+          }
+          this.render();
+          return;
+        }
+
         // Priority 2: Active Right Price-Axis vertical scale drag (smooth TradingView style)
         if (this._yAxisDrag.active) {
           const dy = e.clientY - this._yAxisDrag.startY;
@@ -1595,6 +1982,11 @@
         this._hoveredLine = hit;
         const tlHit = (this._hoverPriceAxis || this._hoverTimeAxis || closeHit || hit || this.drawMode) ? null : this._hitTestTrendline(this.mouse.x, this.mouse.y);
         this.hoveredTrendline = tlHit;
+        const posHit = (this._hoverPriceAxis || this._hoverTimeAxis || closeHit || hit || tlHit || this.drawMode) ? null : this._hitTestPositionDrawing(this.mouse.x, this.mouse.y);
+        this.hoveredPosition = posHit;
+        const posCursor = posHit
+          ? (posHit.part === "body" ? "move" : (posHit.part === "left" || posHit.part === "right") ? "ew-resize" : "ns-resize")
+          : null;
         this.canvas.style.cursor = closeHit
           ? "pointer"
           : this._hoverTimeAxis
@@ -1603,6 +1995,8 @@
           ? "ns-resize"
           : tlHit
           ? (tlHit.part === "line" ? "move" : "grab")
+          : posCursor
+          ? posCursor
           : "crosshair";
         this.render();
       });
@@ -1653,12 +2047,18 @@
           return;
         }
 
+        if ((this.drawMode === "long_pos" || this.drawMode === "short_pos") && this._isInPlotArea(mx, my) && this.candles.length > 0) {
+          this._placePositionDrawing(this.drawMode === "long_pos" ? "long" : "short", mx, my);
+          return;
+        }
+
         if (!this.drawMode) {
           const tlHit = this._hitTestTrendline(mx, my);
           if (tlHit) {
             const sel = this.trendlines.find((l) => l.id === tlHit.id);
             if (sel) {
               this.selectedTrendlineId = sel.id;
+              this.selectedPositionId = null;
               this._onDrawingSelect({ ...sel });
               this._tlDrag = {
                 active: true,
@@ -1672,8 +2072,30 @@
               this.render();
               return;
             }
-          } else if (this.selectedTrendlineId) {
+          }
+          const posHit = this._hitTestPositionDrawing(mx, my);
+          if (posHit) {
+            const sel = this.positionDrawings.find((p) => p.id === posHit.id);
+            if (sel) {
+              this.selectedPositionId = sel.id;
+              this.selectedTrendlineId = null;
+              this._onDrawingSelect({ kind: "position", ...sel });
+              this._posDrag = {
+                active: true,
+                id: sel.id,
+                part: posHit.part,
+                startX: mx,
+                startY: my,
+                orig: { ...sel },
+              };
+              this.canvas.style.cursor = posHit.part === "body" ? "grabbing" : (posHit.part === "left" || posHit.part === "right") ? "ew-resize" : "ns-resize";
+              this.render();
+              return;
+            }
+          }
+          if (this.selectedTrendlineId || this.selectedPositionId) {
             this.selectedTrendlineId = null;
+            this.selectedPositionId = null;
             this._onDrawingSelect(null);
             this.render();
           }
@@ -1718,16 +2140,26 @@
           this._onDrawingsChange(this.getTrendlines(), this.selectedTrendlineId);
           this.render();
         }
+        if (this._posDrag.active) {
+          this._posDrag.active = false;
+          this._posDrag.id = null;
+          this._posDrag.part = null;
+          this._posDrag.orig = null;
+          this.canvas.style.cursor = "crosshair";
+          this._onPositionDrawingsChange(this.getPositionDrawings(), this.selectedPositionId);
+          this.render();
+        }
         this._yAxisDrag.active = false;
         this._xAxisDrag.active = false;
         this.drag.active = false;
       });
 
       this.canvas.addEventListener("mouseleave", () => {
-        if (!this._lineDrag.active && !this._yAxisDrag.active && !this._xAxisDrag.active && !this._tlDrag.active) {
+        if (!this._lineDrag.active && !this._yAxisDrag.active && !this._xAxisDrag.active && !this._tlDrag.active && !this._posDrag.active) {
           this.mouse.inside = false;
           this._hoveredLine = null;
           this.hoveredTrendline = null;
+          this.hoveredPosition = null;
           this._hoverPriceAxis = false;
           this._hoverTimeAxis = false;
           this.render();
@@ -1992,7 +2424,8 @@
         this._drawPattern(ctx, pat, xForBar, yForPrice, padL, plotW, isSel, barStep, candleW);
       }
 
-      // Draw User Trendlines
+      // Draw User Long/Short Position Risk-Reward Boxes & Trendlines
+      this._drawPositionDrawings(ctx, xForBar, yForPrice, padL, plotW, padT, plotH);
       this._drawTrendlines(ctx, xForBar, yForPrice);
 
       // Reset interactive draggable handles & close buttons list for this frame
@@ -2061,6 +2494,17 @@
           if (limPx) this._drawAxisPill(ctx, W - padR, yForPrice, limPx, "", "#2962ff", "#fff", padT, padT + plotH);
           if (tpPx) this._drawAxisPill(ctx, W - padR, yForPrice, tpPx, "", "#089981", "#fff", padT, padT + plotH);
           if (slPx) this._drawAxisPill(ctx, W - padR, yForPrice, slPx, "", "#ff9800", "#000", padT, padT + plotH);
+        }
+      }
+
+      // Right-axis pills for Selected Long/Short Position Drawing
+      if (this.selectedPositionId) {
+        const selPos = this.positionDrawings.find((p) => p.id === this.selectedPositionId);
+        if (selPos) {
+          const usedPosYs = [];
+          this._drawAxisPill(ctx, W - padR, yForPrice, selPos.target, "TP", "#22c58b", "#04140e", padT, padT + plotH, usedPosYs);
+          this._drawAxisPill(ctx, W - padR, yForPrice, selPos.entry, selPos.side === "short" ? "S" : "L", "#475569", "#f8fafc", padT, padT + plotH, usedPosYs);
+          this._drawAxisPill(ctx, W - padR, yForPrice, selPos.stop, "SL", "#ef5b67", "#fff", padT, padT + plotH, usedPosYs);
         }
       }
 
