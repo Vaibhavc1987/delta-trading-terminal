@@ -1,7 +1,7 @@
 """70/30 IS/OOS validation backtest of the 5 upgraded/gated BTC options strategies.
 
 Reuses:
-  - supertrend_engine.py: exact causal 1h EMA(200) + Supertrend(10,3) + ADX(14) regime filter
+  - pure_algos.py: exact causal 1h EMA(200) + Supertrend(10,3) + ADX(14) regime filter
   - backtest/data_loader.py: real 0 DTE 1m ATM mark candles + parity/IV engine
   - backtest/engine.py: exact Delta Exchange India fee+GST, slippage, isolated margin & liquidation math
 """
@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-import supertrend_engine as ste
+from pure_algos import _compute_ema, _compute_supertrend, _compute_wilder_adx
 from backtest.data_loader import DEFAULT_DATA_PATH, SECONDS_PER_YEAR, invert_straddle_iv, load_dataset
 from backtest.engine import (
     CV,
@@ -52,9 +52,9 @@ def build_1h_regime_lookup(path: str = BTC_1H_PATH) -> Dict[str, Any]:
     L = [float(b["low"]) for b in bars]
     C = [float(b["close"]) for b in bars]
 
-    _, st_dir, _ = ste.compute_supertrend(H, L, C, atr_period=10, multiplier=3.0)
-    ema200 = ste.compute_ema(C, period=200)
-    adx14 = ste.compute_wilder_adx(H, L, C, period=14)
+    _, st_dir, _ = _compute_supertrend(H, L, C, atr_period=10, multiplier=3.0)
+    ema200 = _compute_ema(C, period=200)
+    adx14 = _compute_wilder_adx(H, L, C, period=14)
 
     def get_regime(entry_ts: int) -> Dict[str, Any]:
         # Strictly closed 1h bar prior to entry_ts (bar opens at t and closes at t+3600 <= entry_ts)

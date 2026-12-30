@@ -21,7 +21,155 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import supertrend_engine as ste
+
+def _compute_wilder_atr(
+    H: List[float], L: List[float], C: List[float], period: int
+) -> List[Optional[float]]:
+    n = len(C)
+    atr: List[Optional[float]] = [None] * n
+    if n < period or period < 1:
+        return atr
+    tr = [0.0] * n
+    tr[0] = H[0] - L[0]
+    for i in range(1, n):
+        tr[i] = max(H[i] - L[i], abs(H[i] - C[i - 1]), abs(L[i] - C[i - 1]))
+    seed = sum(tr[:period]) / float(period)
+    atr[period - 1] = seed
+    prev = seed
+    p_m1 = float(period - 1)
+    p_f = float(period)
+    for i in range(period, n):
+        cur = (prev * p_m1 + tr[i]) / p_f
+        atr[i] = cur
+        prev = cur
+    return atr
+
+
+def _compute_supertrend(
+    H: List[float],
+    L: List[float],
+    C: List[float],
+    atr_period: int,
+    multiplier: float,
+) -> Tuple[List[Optional[float]], List[Optional[int]], List[Optional[float]]]:
+    n = len(C)
+    atr = _compute_wilder_atr(H, L, C, atr_period)
+    st_val: List[Optional[float]] = [None] * n
+    st_dir: List[Optional[int]] = [None] * n
+    if n < atr_period:
+        return st_val, st_dir, atr
+
+    prev_fu = 0.0
+    prev_fl = 0.0
+    prev_dir = 1
+    initialized = False
+
+    for i in range(atr_period - 1, n):
+        a = atr[i]
+        if a is None:
+            continue
+        hl2 = (H[i] + L[i]) * 0.5
+        basic_upper = hl2 + multiplier * a
+        basic_lower = hl2 - multiplier * a
+
+        if not initialized:
+            final_upper = basic_upper
+            final_lower = basic_lower
+            cur_dir = 1 if C[i] >= hl2 else -1
+            initialized = True
+        else:
+            final_upper = basic_upper if (basic_upper < prev_fu or C[i - 1] > prev_fu) else prev_fu
+            final_lower = basic_lower if (basic_lower > prev_fl or C[i - 1] < prev_fl) else prev_fl
+            if prev_dir == -1 and C[i] > final_upper:
+                cur_dir = 1
+            elif prev_dir == 1 and C[i] < final_lower:
+                cur_dir = -1
+            else:
+                cur_dir = prev_dir
+
+        st_dir[i] = cur_dir
+        st_val[i] = final_lower if cur_dir == 1 else final_upper
+        prev_fu = final_upper
+        prev_fl = final_lower
+        prev_dir = cur_dir
+
+    return st_val, st_dir, atr
+
+
+def _compute_ema(values: List[float], period: int) -> List[Optional[float]]:
+    n = len(values)
+    ema: List[Optional[float]] = [None] * n
+    if n < period or period < 1:
+        return ema
+    seed = sum(values[:period]) / float(period)
+    ema[period - 1] = seed
+    k = 2.0 / float(period + 1)
+    one_m_k = 1.0 - k
+    prev = seed
+    for i in range(period, n):
+        cur = values[i] * k + prev * one_m_k
+        ema[i] = cur
+        prev = cur
+    return ema
+
+
+def _compute_wilder_adx(
+    H: List[float], L: List[float], C: List[float], period: int
+) -> List[Optional[float]]:
+    n = len(C)
+    adx: List[Optional[float]] = [None] * n
+    if n < (period * 2) or period < 2:
+        return adx
+
+    tr = [0.0] * n
+    plus_dm = [0.0] * n
+    minus_dm = [0.0] * n
+    for i in range(1, n):
+        up_move = H[i] - H[i - 1]
+        down_move = L[i - 1] - L[i]
+        plus_dm[i] = up_move if (up_move > down_move and up_move > 0.0) else 0.0
+        minus_dm[i] = down_move if (down_move > up_move and down_move > 0.0) else 0.0
+        tr[i] = max(H[i] - L[i], abs(H[i] - C[i - 1]), abs(L[i] - C[i - 1]))
+
+    tr_s = sum(tr[1 : period + 1])
+    pdm_s = sum(plus_dm[1 : period + 1])
+    mdm_s = sum(minus_dm[1 : period + 1])
+    dx_vals: List[float] = []
+    dx_indices: List[int] = []
+
+    def _dx(ts: float, ps: float, ms: float) -> float:
+        if ts <= 1e-12:
+            return 0.0
+        pdi = 100.0 * (ps / ts)
+        mdi = 100.0 * (ms / ts)
+        denom = pdi + mdi
+        if denom <= 1e-12:
+            return 0.0
+        return 100.0 * abs(pdi - mdi) / denom
+
+    dx_vals.append(_dx(tr_s, pdm_s, mdm_s))
+    dx_indices.append(period)
+    p_f = float(period)
+    for i in range(period + 1, n):
+        tr_s = tr_s - (tr_s / p_f) + tr[i]
+        pdm_s = pdm_s - (pdm_s / p_f) + plus_dm[i]
+        mdm_s = mdm_s - (mdm_s / p_f) + minus_dm[i]
+        dx_vals.append(_dx(tr_s, pdm_s, mdm_s))
+        dx_indices.append(i)
+
+    if len(dx_vals) < period:
+        return adx
+
+    seed_adx = sum(dx_vals[:period]) / p_f
+    adx[dx_indices[period - 1]] = seed_adx
+    prev_adx = seed_adx
+    p_m1 = float(period - 1)
+    for j in range(period, len(dx_vals)):
+        cur_adx = (prev_adx * p_m1 + dx_vals[j]) / p_f
+        adx[dx_indices[j]] = cur_adx
+        prev_adx = cur_adx
+
+    return adx
 
 IST_TZ = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 SECONDS_PER_YEAR = 31536000.0
@@ -475,9 +623,9 @@ class PureAlgosManager:
             H = [float(b["high"]) for b in candles]
             L = [float(b["low"]) for b in candles]
             C = [float(b["close"]) for b in candles]
-            _, st_dir, _ = ste.compute_supertrend(H, L, C, atr_period=10, multiplier=3.0)
-            ema200 = ste.compute_ema(C, period=200)
-            adx14 = ste.compute_wilder_adx(H, L, C, period=14)
+            _, st_dir, _ = _compute_supertrend(H, L, C, atr_period=10, multiplier=3.0)
+            ema200 = _compute_ema(C, period=200)
+            adx14 = _compute_wilder_adx(H, L, C, period=14)
             # Strictly causal: last CLOSED 1h bar (index -2)
             idx = len(C) - 2
             c_v = C[idx]
