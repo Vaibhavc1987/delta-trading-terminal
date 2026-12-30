@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261230b" />
+  <link rel="stylesheet" href="/styles.css?v=20261230c" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -1190,6 +1190,7 @@
                   <span class="cyan" style="font-weight:700;">TRADING TIME WINDOW (IST)</span>
                 </label>
                 <div class="opt-sched-hdr-right">
+                  <button class="opt-sched-preset-btn dual" id="btnOptDualAutoSwitch" type="button" title="Automatically rotate between Session A (LONG 6PM–10PM Mon–Fri) and Session B (SHORT 11PM–12:30PM All Days)">⇄ AUTO-SWITCH: OFF</button>
                   <button class="opt-sched-preset-btn" id="btnOptSchedPresetShort" type="button" title="Apply Backtested SHORT Overnight Theta Preset: SELL 1DTE ±3% Strangle · 11:00 PM–12:30 PM IST · All Days · 15x · TP 70% / SL 50%">SHORT 11P–12:30P</button>
                   <button class="opt-sched-preset-btn long" id="btnOptSchedPresetLong" type="button" title="Apply Backtested LONG US Breakout Preset: BUY 1DTE ±3% Strangle · 06:00 PM–10:00 PM IST · Mon–Fri · TP 200% / SL 40% / TSL +45%/18%">LONG 6P–10P WKD</button>
                   <span class="opt-rule-badge locked" id="optScheduleBadge">OFF</span>
@@ -1236,6 +1237,12 @@
                   <input type="checkbox" id="optScheduleExitOnStop" checked />
                   <span>EXIT AT STOP</span>
                 </label>
+              </div>
+              <div class="opt-dual-sched-summary hidden" id="optDualSchedSummary">
+                <div class="opt-dual-slot-pill long" id="optDualSlotChipA">A: LONG 6P–10P (Mon–Fri)</div>
+                <span class="opt-dual-arrow">⇄</span>
+                <div class="opt-dual-slot-pill short" id="optDualSlotChipB">B: SHORT 11P–12:30P (All Days)</div>
+                <button class="micro-btn opt-dual-edit-btn" id="btnOptEditDualSched" type="button" title="Customize Session A (LONG) &amp; Session B (SHORT) timings and rules">✎ EDIT</button>
               </div>
               <div class="opt-subrule-hint" id="optScheduleHint">OFF · Runs 24/7 — enable to define Start &amp; Stop window (12hr AM/PM IST)</div>
             </div>
@@ -2637,7 +2644,28 @@
     </div>
   </div>
 
-  <script src="/chart.js?v=20261230b"></script>
-  <script src="/app.js?v=20261230b"></script>
+  <!-- MODAL: DUAL-SESSION AUTO-SWITCH CONFIGURATION -->
+  <div class="bb-modal-backdrop hidden" id="modalOptDualSchedule">
+    <div class="bb-modal" style="width:760px; max-width:95vw;">
+      <div class="modal-hdr">
+        <span>⇄ DUAL-SESSION AUTO-SWITCH (LONG ⇄ SHORT · IST)</span>
+        <button class="modal-close" data-close="modalOptDualSchedule">✕</button>
+      </div>
+      <div class="modal-body" style="padding:12px;">
+        <div class="opt-dual-modal-note">Automatically rotates between Session A and Session B using fresh live strikes at each session start. Each session runs once per day unless its Auto Re-Enter is checked. Manual <strong>STOP</strong> or <strong>FORCE EXIT</strong> always halts rotation.</div>
+        <div class="opt-dual-modal-grid" id="optDualModalGrid"></div>
+      </div>
+      <div class="modal-ftr" style="justify-content:space-between;">
+        <button type="button" class="mini-btn" id="btnDualSchedReset">↺ RESET DEFAULTS</button>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="mini-btn" data-close="modalOptDualSchedule">CANCEL</button>
+          <button type="button" class="opt-ctrl-btn start" id="btnDualSchedSave">SAVE &amp; ENABLE AUTO-SWITCH</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/chart.js?v=20261230c"></script>
+  <script src="/app.js?v=20261230c"></script>
 </body>
 </html>

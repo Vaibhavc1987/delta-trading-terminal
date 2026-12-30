@@ -249,6 +249,8 @@
       wingPct: 2,
       ratioMult: 2,
       multiLegs: [],
+      dualScheduleEnabled: false,
+      dualSessions: null,
       autoResumeNextSession: true,
       analyticsTab: "pnl",
       runEditPriceSource: "bid_ask",
@@ -5195,6 +5197,12 @@
     if (schedDaysEl && document.activeElement !== schedDaysEl && cfg.schedule_days) {
       schedDaysEl.value = ["all", "weekdays", "weekends"].includes(cfg.schedule_days) ? cfg.schedule_days : "all";
     }
+    if (cfg.dual_schedule_enabled !== undefined) {
+      state.opt.dualScheduleEnabled = !!cfg.dual_schedule_enabled;
+    }
+    if (Array.isArray(cfg.dual_sessions) && cfg.dual_sessions.length >= 2) {
+      state.opt.dualSessions = cfg.dual_sessions.map((s) => ({ ...s }));
+    }
     renderOptionsScheduleUI(snap);
   }
 
@@ -5316,10 +5324,99 @@
     };
   }
 
+  const DEFAULT_DUAL_SESSIONS = [
+    {
+      id: "long_us", name: "LONG US BREAKOUT", enabled: true,
+      start_time: "06:00 PM", stop_time: "10:00 PM", days: "weekdays", exit_on_stop: true,
+      strategy_type: "strangle", side: "buy", expiry_bucket: "1dte", otm_pct: 3, wing_pct: 2, ratio_mult: 2,
+      leverage: 1, max_tranches: 1, ladder_step_pct: 10, tp_mode: "pct", tp_value: 200, sl_mode: "pct", sl_value: 40,
+      tsl_enabled: true, tsl_activate_pct: 45, tsl_trail_pct: 18, short_option_margin_roe: true, auto_reenter: false,
+    },
+    {
+      id: "short_asia", name: "SHORT OVERNIGHT THETA", enabled: true,
+      start_time: "11:00 PM", stop_time: "12:30 PM", days: "all", exit_on_stop: true,
+      strategy_type: "strangle", side: "sell", expiry_bucket: "1dte", otm_pct: 3, wing_pct: 2, ratio_mult: 2,
+      leverage: 15, max_tranches: 1, ladder_step_pct: 10, tp_mode: "pct", tp_value: 70, sl_mode: "pct", sl_value: 50,
+      tsl_enabled: false, tsl_activate_pct: 10, tsl_trail_pct: 5, short_option_margin_roe: false, auto_reenter: false,
+    },
+  ];
+
+  function getDualSessions() {
+    if (Array.isArray(state.opt.dualSessions) && state.opt.dualSessions.length >= 2) {
+      return state.opt.dualSessions;
+    }
+    return DEFAULT_DUAL_SESSIONS.map((s) => ({ ...s }));
+  }
+
+  function saveDualSchedLocal() {
+    try {
+      localStorage.setItem("delta_opt_dual_sched_v1", JSON.stringify({
+        dual_schedule_enabled: !!state.opt.dualScheduleEnabled,
+        dual_sessions: getDualSessions(),
+      }));
+    } catch (_) {}
+  }
+
+  function fmtDualChipText(prefix, s) {
+    const dayTxt = s.days === "weekdays" ? "Mon–Fri" : s.days === "weekends" ? "Sat–Sun" : "All Days";
+    const sd = s.side === "sell" ? "SHORT" : "LONG";
+    const lev = s.side === "sell" ? ` ${s.leverage}x` : "";
+    const otm = s.strategy_type === "strangle" ? ` ±${s.otm_pct}%` : "";
+    const tsl = s.tsl_enabled ? ` · TSL ${s.tsl_activate_pct}/${s.tsl_trail_pct}` : "";
+    return `${prefix}: ${sd} ${s.start_time.replace(":00 ", " ")}–${s.stop_time.replace(":00 ", " ")} (${dayTxt}) · ${s.expiry_bucket.toUpperCase()}${otm}${lev} · TP${s.tp_value}/SL${s.sl_value}${tsl}`;
+  }
+
   function renderOptionsScheduleUI(snap) {
     const box = document.getElementById("optScheduleBox");
     const badge = document.getElementById("optScheduleBadge");
     const hint = document.getElementById("optScheduleHint");
+    const dualBtn = document.getElementById("btnOptDualAutoSwitch");
+    const singleRow = document.getElementById("optScheduleControlsRow");
+    const dualSum = document.getElementById("optDualSchedSummary");
+    const isDual = !!state.opt.dualScheduleEnabled;
+    if (dualBtn) {
+      dualBtn.classList.toggle("active", isDual);
+      dualBtn.textContent = isDual ? "⇄ AUTO-SWITCH: ON" : "⇄ AUTO-SWITCH: OFF";
+    }
+    if (singleRow) singleRow.classList.toggle("hidden", isDual);
+    if (dualSum) dualSum.classList.toggle("hidden", !isDual);
+
+    if (isDual) {
+      const ds = getDualSessions();
+      const srvDual = snap?.dual_schedule;
+      const chipA = document.getElementById("optDualSlotChipA");
+      const chipB = document.getElementById("optDualSlotChipB");
+      const activeId = srvDual?.active_session_id || srvDual?.active_session?.id || "";
+      if (chipA && ds[0]) {
+        chipA.textContent = fmtDualChipText("A", ds[0]);
+        chipA.title = chipA.textContent;
+        chipA.classList.toggle("live-now", activeId === ds[0].id);
+      }
+      if (chipB && ds[1]) {
+        chipB.textContent = fmtDualChipText("B", ds[1]);
+        chipB.title = chipB.textContent;
+        chipB.classList.toggle("live-now", activeId === ds[1].id);
+      }
+      if (box) box.classList.add("sched-on");
+      if (badge && hint) {
+        const nowLabel = srvDual?.now_ist_12h || evalClientScheduleWindowIST(false, "12:30 AM", "01:30 PM", "all").now_ist_12h;
+        if (srvDual?.active_session) {
+          const a = srvDual.active_session;
+          badge.textContent = `ACTIVE: ${a.side === "sell" ? "SHORT" : "LONG"}`;
+          badge.className = "opt-rule-badge ok";
+          hint.innerHTML = `<span class="green">Running ${a.name} (${a.start_time}–${a.stop_time} IST)</span> · Now ${nowLabel} · Auto-rotates when window closes`;
+        } else {
+          const nxt = srvDual?.next_session;
+          badge.textContent = "DUAL AUTO";
+          badge.className = "opt-rule-badge armed";
+          hint.innerHTML = nxt
+            ? `<span class="cyan">Auto-Switch ON</span> · Now ${nowLabel} · Next: <strong>${nxt.name}</strong> (${nxt.start_time} IST · ${nxt.days.toUpperCase()})`
+            : `<span class="cyan">Auto-Switch ON</span> · Now ${nowLabel} · Enable at least one session in ✎ EDIT`;
+        }
+      }
+      return;
+    }
+
     const cur = readOptionsScheduleFromUI();
     const ev = evalClientScheduleWindowIST(cur.schedule_enabled, cur.schedule_start_time, cur.schedule_stop_time, cur.schedule_days);
     const nowLabel = (snap && snap.schedule && snap.schedule.now_ist_12h) || ev.now_ist_12h;
@@ -5720,6 +5817,13 @@
         if (se && savedSched.schedule_exit_on_stop !== undefined) se.checked = !!savedSched.schedule_exit_on_stop;
         const sd = document.getElementById("optScheduleDays");
         if (sd && savedSched.schedule_days) sd.value = ["all", "weekdays", "weekends"].includes(savedSched.schedule_days) ? savedSched.schedule_days : "all";
+      }
+      const savedDual = JSON.parse(localStorage.getItem("delta_opt_dual_sched_v1") || "null");
+      if (savedDual && typeof savedDual === "object") {
+        state.opt.dualScheduleEnabled = !!savedDual.dual_schedule_enabled;
+        if (Array.isArray(savedDual.dual_sessions) && savedDual.dual_sessions.length >= 2) {
+          state.opt.dualSessions = savedDual.dual_sessions;
+        }
       }
     } catch (_) {}
     renderOptionsScheduleUI(state.opt.statusSnap);
@@ -6164,6 +6268,8 @@
     });
 
     const applyTimePreset = async (preset) => {
+      state.opt.dualScheduleEnabled = false;
+      saveDualSchedLocal();
       const isShort = preset === "short";
       state.opt.strategyType = "strangle";
       state.opt.side = isShort ? "sell" : "buy";
@@ -6206,6 +6312,118 @@
     };
     document.getElementById("btnOptSchedPresetShort")?.addEventListener("click", () => applyTimePreset("short"));
     document.getElementById("btnOptSchedPresetLong")?.addEventListener("click", () => applyTimePreset("long"));
+
+    const pushDualScheduleSettings = async () => {
+      saveDualSchedLocal();
+      renderOptionsScheduleUI(state.opt.statusSnap);
+      if (state.opt.statusSnap?.config) {
+        const res = await apiPost("/api/options/strategy/settings", {
+          dual_schedule_enabled: !!state.opt.dualScheduleEnabled,
+          schedule_enabled: state.opt.dualScheduleEnabled ? true : !!document.getElementById("optScheduleEnabled")?.checked,
+          dual_sessions: getDualSessions(),
+        });
+        if (res && res.success) {
+          state.opt.statusSnap = res;
+          renderOptionsStrategyStatus(res);
+        }
+      }
+    };
+
+    document.getElementById("btnOptDualAutoSwitch")?.addEventListener("click", async () => {
+      state.opt.dualScheduleEnabled = !state.opt.dualScheduleEnabled;
+      if (state.opt.dualScheduleEnabled) {
+        const scChk = document.getElementById("optScheduleEnabled");
+        if (scChk) scChk.checked = true;
+      }
+      await pushDualScheduleSettings();
+      flashChartToast(
+        state.opt.dualScheduleEnabled
+          ? "⇄ DUAL AUTO-SWITCH ON: LONG 6PM–10PM (Mon–Fri) ⇄ SHORT 11PM–12:30PM (All Days)"
+          : "⇄ DUAL AUTO-SWITCH OFF (Single Window Mode)"
+      );
+    });
+
+    const openDualSchedModal = () => {
+      const grid = document.getElementById("optDualModalGrid");
+      if (!grid) return;
+      const ds = getDualSessions();
+      grid.innerHTML = ds
+        .map((s, idx) => {
+          const isS = s.side === "sell";
+          return `<div class="opt-dual-card ${isS ? "short" : "long"}" data-ds-idx="${idx}">
+            <div class="opt-dual-card-hdr">
+              <span class="${isS ? "red" : "green"}">SESSION ${idx === 0 ? "A" : "B"} · ${s.name}</span>
+              <label style="display:flex;align-items:center;gap:4px;font-size:9.5px;color:#e2e8f0;">
+                <input type="checkbox" data-ds-f="enabled"${s.enabled !== false ? " checked" : ""} /> ON
+              </label>
+            </div>
+            <div class="opt-dual-fg">
+              <label>START (12H IST)<input type="text" data-ds-f="start_time" value="${s.start_time}" /></label>
+              <label>STOP (12H IST)<input type="text" data-ds-f="stop_time" value="${s.stop_time}" /></label>
+              <label>DAYS<select data-ds-f="days">
+                <option value="all"${s.days === "all" ? " selected" : ""}>ALL DAYS</option>
+                <option value="weekdays"${s.days === "weekdays" ? " selected" : ""}>MON–FRI</option>
+                <option value="weekends"${s.days === "weekends" ? " selected" : ""}>SAT–SUN</option>
+              </select></label>
+              <label>EXPIRY<select data-ds-f="expiry_bucket">
+                <option value="0dte"${s.expiry_bucket === "0dte" ? " selected" : ""}>0 DTE</option>
+                <option value="1dte"${s.expiry_bucket === "1dte" ? " selected" : ""}>1 DTE</option>
+                <option value="2dte"${s.expiry_bucket === "2dte" ? " selected" : ""}>2 DTE</option>
+                <option value="weekly"${s.expiry_bucket === "weekly" ? " selected" : ""}>WEEKLY</option>
+              </select></label>
+              <label>STRATEGY<select data-ds-f="strategy_type">
+                <option value="strangle"${s.strategy_type === "strangle" ? " selected" : ""}>STRANGLE</option>
+                <option value="straddle"${s.strategy_type === "straddle" ? " selected" : ""}>STRADDLE</option>
+                <option value="iron_condor"${s.strategy_type === "iron_condor" ? " selected" : ""}>IRON CONDOR</option>
+                <option value="iron_butterfly"${s.strategy_type === "iron_butterfly" ? " selected" : ""}>IRON BUTTERFLY</option>
+              </select></label>
+              <label>SIDE<select data-ds-f="side">
+                <option value="buy"${s.side === "buy" ? " selected" : ""}>LONG (BUY)</option>
+                <option value="sell"${s.side === "sell" ? " selected" : ""}>SHORT (SELL)</option>
+              </select></label>
+              <label>OTM %<input type="number" data-ds-f="otm_pct" step="0.5" min="0" max="30" value="${s.otm_pct}" /></label>
+              <label>LEVERAGE<input type="number" data-ds-f="leverage" step="1" min="1" max="200" value="${s.leverage}" /></label>
+              <label>TP %<input type="number" data-ds-f="tp_value" step="1" min="0" value="${s.tp_value}" /></label>
+              <label>SL %<input type="number" data-ds-f="sl_value" step="1" min="0" value="${s.sl_value}" /></label>
+              <label>TSL START +%<input type="number" data-ds-f="tsl_activate_pct" step="1" min="0" value="${s.tsl_activate_pct}" /></label>
+              <label>TSL DROP %<input type="number" data-ds-f="tsl_trail_pct" step="1" min="0.5" value="${s.tsl_trail_pct}" /></label>
+            </div>
+            <div class="opt-dual-chks">
+              <label><input type="checkbox" data-ds-f="tsl_enabled"${s.tsl_enabled ? " checked" : ""} /> TSL ON</label>
+              <label><input type="checkbox" data-ds-f="exit_on_stop"${s.exit_on_stop !== false ? " checked" : ""} /> EXIT AT STOP</label>
+              <label><input type="checkbox" data-ds-f="short_option_margin_roe"${s.short_option_margin_roe ? " checked" : ""} /> MARGIN ROE</label>
+              <label><input type="checkbox" data-ds-f="auto_reenter"${s.auto_reenter ? " checked" : ""} /> RE-ENTER</label>
+            </div>
+          </div>`;
+        })
+        .join("");
+      openModal("modalOptDualSchedule");
+    };
+    document.getElementById("btnOptEditDualSched")?.addEventListener("click", openDualSchedModal);
+    document.getElementById("btnDualSchedReset")?.addEventListener("click", () => {
+      state.opt.dualSessions = DEFAULT_DUAL_SESSIONS.map((s) => ({ ...s }));
+      openDualSchedModal();
+    });
+    document.getElementById("btnDualSchedSave")?.addEventListener("click", async () => {
+      const ds = getDualSessions().map((s) => ({ ...s }));
+      document.querySelectorAll("#optDualModalGrid .opt-dual-card").forEach((card) => {
+        const idx = Number(card.dataset.dsIdx);
+        if (!ds[idx]) return;
+        card.querySelectorAll("[data-ds-f]").forEach((el) => {
+          const f = el.dataset.dsF;
+          if (el.type === "checkbox") ds[idx][f] = !!el.checked;
+          else if (el.type === "number") ds[idx][f] = Number(el.value || 0);
+          else ds[idx][f] = String(el.value || "").trim();
+        });
+      });
+      state.opt.dualSessions = ds;
+      state.opt.dualScheduleEnabled = true;
+      const scChk = document.getElementById("optScheduleEnabled");
+      if (scChk) scChk.checked = true;
+      await pushDualScheduleSettings();
+      closeModal("modalOptDualSchedule");
+      flashChartToast("✓ DUAL-SESSION AUTO-SWITCH SAVED & ENABLED");
+    });
 
     document.getElementById("btnOptStart")?.addEventListener("click", () => handleOptionsStartClick());
     document.getElementById("btnOptEditRunningRules")?.addEventListener("click", () => openEditRunningRulesModal());
@@ -8309,6 +8527,8 @@
       short_option_margin_roe: document.getElementById("optShortOptMarginRoe") ? !!document.getElementById("optShortOptMarginRoe").checked : true,
       emergency_sl_pct: Math.max(0, Math.min(200, Number(document.getElementById("optEmergencySlPct")?.value ?? 60))),
       expiry_cutoff_mins: Math.max(15, Math.min(360, Math.round(Number(document.getElementById("optExpiryCutoffMins")?.value ?? 120)))),
+      dual_schedule_enabled: !!state.opt.dualScheduleEnabled,
+      dual_sessions: getDualSessions(),
       ...readOptionsScheduleFromUI(),
     };
   }
@@ -8355,7 +8575,13 @@
           <div>Exit Rules: TP <strong>${tpTxt}</strong> (Active Anytime) · SL <strong>${slTxt}</strong> (Locked until all tranches filled)</div>
           <div>Trailing SL: <strong>${payload.tsl_enabled ? `ON (Arms +${payload.tsl_activate_pct}% · Trail ${payload.tsl_trail_pct}%)` : "OFF"}</strong></div>
           <div>Session SL Limit (5:30–5:30 PM IST): <strong>${payload.max_session_sls > 0 ? `Max ${payload.max_session_sls} SL${payload.max_session_sls === 1 ? "" : "s"} · Auto-Start 5:31 PM: ${payload.auto_resume_next_session ? "ON" : "OFF"}` : "UNLIMITED"}</strong></div>
-          <div>Trading Time Window (IST): <strong>${payload.schedule_enabled ? `${payload.schedule_start_time} – ${payload.schedule_stop_time} IST (${payload.schedule_exit_on_stop ? "Auto-Exit at Stop" : "Hold for TP/SL"})` : "OFF (24/7)"}</strong></div>
+          <div>Trading Time Window (IST): <strong>${
+            payload.dual_schedule_enabled
+              ? `⇄ DUAL AUTO-SWITCH ON (${payload.dual_sessions.map((s) => `${s.side === "sell" ? "SHORT" : "LONG"} ${s.start_time}–${s.stop_time} ${s.days.toUpperCase()}`).join(" ⇄ ")})`
+              : payload.schedule_enabled
+              ? `${payload.schedule_start_time} – ${payload.schedule_stop_time} IST (${payload.schedule_exit_on_stop ? "Auto-Exit at Stop" : "Hold for TP/SL"})`
+              : "OFF (24/7)"
+          }</strong></div>
           <div>Auto Re-Enter (on TP/SL exit): <strong>${payload.auto_reenter ? "ON (Prevailing Underlying Rate)" : "OFF"}</strong></div>
         `;
         openModal("modalConfirmLiveOptions");
@@ -8820,7 +9046,9 @@
       EXITING_RETRY: `⚠ EXITING RETRY — AUTO-CLOSING REMAINING LEG EVERY 2S`,
       PAUSED_SESSION_SL: `⏸ SESSION SL LIMIT (${sess.sl_count || 0}/${sess.max_sls || 0}) · AUTO-START ${sess.resume_label || "5:31 PM IST"}`,
       PAUSED_NEXT_SESSION: `⏸ ${pauseLbl} · AUTO-START ${sess.resume_label || "5:31 PM IST"}`,
-      PAUSED_SCHEDULE_WINDOW: `⏰ OUTSIDE WINDOW · AUTO-START ${snap.schedule?.start_time || cfg?.schedule_start_time || "12:30 AM"} IST`,
+      PAUSED_SCHEDULE_WINDOW: snap.dual_schedule?.enabled
+        ? `⇄ DUAL AUTO-SWITCH STANDBY · NEXT: ${snap.dual_schedule?.next_session ? `${snap.dual_schedule.next_session.name} @ ${snap.dual_schedule.next_session.start_time} IST` : "WINDOW"}`
+        : `⏰ OUTSIDE WINDOW · AUTO-START ${snap.schedule?.start_time || cfg?.schedule_start_time || "12:30 AM"} IST`,
       STOPPED: "STOPPED / PAUSED",
       EXITED_TP: `${cycTag}EXITED — PROFIT TARGET HIT`,
       EXITED_TSL: `${cycTag}EXITED — TRAILING SL LOCKED PROFIT`,

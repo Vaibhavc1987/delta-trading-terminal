@@ -307,6 +307,99 @@ class TestScheduleLifecycle(unittest.TestCase):
         w_sat_all = evaluate_schedule_window(_ist_ts(2026, 12, 26, 23, 30), True, "11:00 PM", "12:30 PM", "all")
         self.assertTrue(w_sat_all["in_window"])
 
+    def test_dual_session_auto_switch_full_rotation(self):
+        # 2026-12-25 = Friday, 2026-12-26 = Saturday
+        clock = [_ist_ts(2026, 12, 25, 14, 0)]  # Friday 02:00 PM IST (outside both windows)
+        resolved = []
+
+        def resolve_fn(cfg):
+            resolved.append((cfg.side, cfg.strategy_type, cfg.expiry_bucket, cfg.leverage, cfg.otm_pct, cfg.tp_value, cfg.sl_value, cfg.tsl_enabled, cfg.short_option_margin_roe))
+            return {
+                "strategy_type": cfg.strategy_type,
+                "otm_pct": cfg.otm_pct,
+                "call_symbol": "C-BTC-90000-311226",
+                "put_symbol": "P-BTC-90000-311226",
+                "call_strike": 90000.0,
+                "put_strike": 90000.0,
+                "settlement_time": "2026-12-31T12:00:00Z",
+                "expiry_bucket": cfg.expiry_bucket,
+                "contract_value": 0.001,
+                "tick_size": 0.1,
+                "spot_price": 90000.0,
+            }
+
+        mgr, quotes, orders = self._make_mgr(clock, resolve_fn=resolve_fn)
+        snap = mgr.start(self._base_cfg(dual_schedule_enabled=True, fee_buffer_pct=0.0))
+        self.assertTrue(snap["running"])
+        self.assertEqual(snap["status"], "PAUSED_SCHEDULE_WINDOW")
+        self.assertEqual(len(orders), 0)
+        self.assertEqual(snap["dual_schedule"]["next_session"]["id"], "long_us")
+
+        # 1) Friday 06:00 PM IST -> auto-switches to Session A (LONG 1DTE ±3% Strangle, 1x, TSL 45/18)
+        clock[0] = _ist_ts(2026, 12, 25, 18, 0)
+        snap = mgr.tick()
+        self.assertEqual(len(orders), 2)
+        self.assertEqual(orders[0]["side"], "buy")
+        self.assertEqual(snap["config"]["side"], "buy")
+        self.assertEqual(snap["config"]["leverage"], 1)
+        self.assertTrue(snap["config"]["tsl_enabled"])
+        self.assertEqual(snap["dual_schedule"]["active_session_id"], "long_us")
+
+        # 2) Hit TP (+200%) at Friday 07:30 PM IST -> exits & stays FLAT (does NOT re-enter long_us same day!)
+        clock[0] = _ist_ts(2026, 12, 25, 19, 30)
+        quotes["C-BTC-90000-311226"] = {"best_bid": 350.0, "best_ask": 352.0, "last_price": 351.0, "mark_price": 351.0}
+        quotes["P-BTC-90000-311226"] = {"best_bid": 350.0, "best_ask": 352.0, "last_price": 351.0, "mark_price": 351.0}
+        snap = mgr.tick()
+        self.assertTrue(snap["running"])
+        self.assertEqual(snap["status"], "PAUSED_SCHEDULE_WINDOW")
+        self.assertEqual(snap["metrics"]["entered_tranches"], 0)
+        self.assertEqual(len(orders), 4)
+        # Tick again at 08:00 PM IST -> still flat!
+        clock[0] = _ist_ts(2026, 12, 25, 20, 0)
+        snap = mgr.tick()
+        self.assertEqual(len(orders), 4)
+
+        # 3) Friday 11:00 PM IST -> automatically switches to Session B (SHORT 1DTE ±3% Strangle, 15x, TP 70/SL 50, margin ROE OFF)
+        quotes["C-BTC-90000-311226"] = {"best_bid": 100.0, "best_ask": 102.0, "last_price": 101.0, "mark_price": 101.0}
+        quotes["P-BTC-90000-311226"] = {"best_bid": 98.0, "best_ask": 100.0, "last_price": 99.0, "mark_price": 99.0}
+        clock[0] = _ist_ts(2026, 12, 25, 23, 0)
+        snap = mgr.tick()
+        self.assertEqual(len(orders), 6)
+        self.assertEqual(orders[4]["side"], "sell")
+        self.assertEqual(snap["config"]["side"], "sell")
+        self.assertEqual(snap["config"]["leverage"], 15)
+        self.assertEqual(snap["config"]["tp_value"], 70.0)
+        self.assertEqual(snap["config"]["sl_value"], 50.0)
+        self.assertFalse(snap["config"]["short_option_margin_roe"])
+        self.assertEqual(snap["dual_schedule"]["active_session_id"], "short_asia")
+
+        # 4) Saturday 12:30 PM IST -> closes SHORT at stop time, stays running for next window
+        clock[0] = _ist_ts(2026, 12, 26, 12, 30)
+        snap = mgr.tick()
+        self.assertEqual(len(orders), 8)
+        self.assertTrue(snap["running"])
+        self.assertEqual(snap["status"], "PAUSED_SCHEDULE_WINDOW")
+        self.assertEqual(snap["exit_summary"]["status_code"], "EXITED_SCHEDULE_STOP")
+
+        # 5) Saturday 06:00 PM IST -> SKIPS Session A (weekdays only!)
+        clock[0] = _ist_ts(2026, 12, 26, 18, 0)
+        snap = mgr.tick()
+        self.assertEqual(len(orders), 8)
+        self.assertEqual(snap["status"], "PAUSED_SCHEDULE_WINDOW")
+
+        # 6) Saturday 11:00 PM IST -> enters Session B (SHORT) again (all days!)
+        clock[0] = _ist_ts(2026, 12, 26, 23, 0)
+        snap = mgr.tick()
+        self.assertEqual(len(orders), 10)
+        self.assertEqual(orders[8]["side"], "sell")
+        self.assertEqual(snap["dual_schedule"]["active_session_id"], "short_asia")
+
+        # 7) Manual FORCE EXIT halts dual rotation completely (running = False)
+        snap = mgr.force_exit()
+        self.assertFalse(snap["running"])
+        self.assertEqual(snap["status"], "EXITED_MANUAL")
+        self.assertEqual(len(orders), 12)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

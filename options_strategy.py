@@ -139,9 +139,11 @@ def evaluate_schedule_window(
     # For overnight windows (e.g. 11:00 PM -> 12:30 PM), evaluate the day filter against the session's START day
     # so a Friday-night weekday entry isn't prematurely cut off at Saturday 12:00 AM IST.
     if is_overnight and cur_mins < stop_mins:
-        eff_wd = (dt_ist - datetime.timedelta(days=1)).weekday()
+        eff_dt_ist = dt_ist - datetime.timedelta(days=1)
     else:
-        eff_wd = dt_ist.weekday()
+        eff_dt_ist = dt_ist
+    eff_wd = eff_dt_ist.weekday()
+    session_date_ist = eff_dt_ist.strftime("%Y-%m-%d")
 
     if df == "weekdays":
         day_allowed = eff_wd < 5
@@ -161,12 +163,219 @@ def evaluate_schedule_window(
         "cur_mins": cur_mins,
         "days": df,
         "day_allowed": day_allowed,
+        "session_date_ist": session_date_ist,
         "today_ist_day": dt_ist.strftime("%a"),
         "now_ist_12h": dt_ist.strftime("%I:%M %p IST"),
         "in_window": in_window,
         "in_window_raw": in_window_raw,
         "is_overnight": is_overnight,
         "duration_mins": duration_mins,
+    }
+
+
+def default_dual_sessions() -> List[Dict[str, Any]]:
+    """Default backtest-validated dual-session auto-switch schedule (IST)."""
+    return [
+        {
+            "id": "long_us",
+            "name": "LONG US BREAKOUT",
+            "enabled": True,
+            "start_time": "06:00 PM",
+            "stop_time": "10:00 PM",
+            "days": "weekdays",
+            "exit_on_stop": True,
+            "strategy_type": "strangle",
+            "side": "buy",
+            "expiry_bucket": "1dte",
+            "otm_pct": 3.0,
+            "wing_pct": 2.0,
+            "ratio_mult": 2,
+            "leverage": 1,
+            "max_tranches": 1,
+            "ladder_step_pct": 10.0,
+            "tp_mode": "pct",
+            "tp_value": 200.0,
+            "sl_mode": "pct",
+            "sl_value": 40.0,
+            "tsl_enabled": True,
+            "tsl_activate_pct": 45.0,
+            "tsl_trail_pct": 18.0,
+            "short_option_margin_roe": True,
+            "auto_reenter": False,
+        },
+        {
+            "id": "short_asia",
+            "name": "SHORT OVERNIGHT THETA",
+            "enabled": True,
+            "start_time": "11:00 PM",
+            "stop_time": "12:30 PM",
+            "days": "all",
+            "exit_on_stop": True,
+            "strategy_type": "strangle",
+            "side": "sell",
+            "expiry_bucket": "1dte",
+            "otm_pct": 3.0,
+            "wing_pct": 2.0,
+            "ratio_mult": 2,
+            "leverage": 15,
+            "max_tranches": 1,
+            "ladder_step_pct": 10.0,
+            "tp_mode": "pct",
+            "tp_value": 70.0,
+            "sl_mode": "pct",
+            "sl_value": 50.0,
+            "tsl_enabled": False,
+            "tsl_activate_pct": 10.0,
+            "tsl_trail_pct": 5.0,
+            "short_option_margin_roe": False,
+            "auto_reenter": False,
+        },
+    ]
+
+
+def _normalize_dual_sessions(raw: Any) -> List[Dict[str, Any]]:
+    defaults = default_dual_sessions()
+    if not isinstance(raw, list) or not raw:
+        return defaults
+    by_id = {str(r.get("id") or "").strip(): r for r in raw if isinstance(r, dict)}
+    out: List[Dict[str, Any]] = []
+    for idx, d in enumerate(defaults):
+        src = by_id.get(d["id"])
+        if src is None and idx < len(raw) and isinstance(raw[idx], dict):
+            src = raw[idx]
+        merged = dict(d)
+        if isinstance(src, dict):
+            for k in d.keys():
+                if k == "id" or k not in src or src[k] is None or src[k] == "":
+                    continue
+                v = src[k]
+                if k in ("enabled", "exit_on_stop", "tsl_enabled", "short_option_margin_roe", "auto_reenter"):
+                    merged[k] = v.strip().lower() in ("1", "true", "yes", "on") if isinstance(v, str) else bool(v)
+                elif k in ("start_time", "stop_time"):
+                    _, merged[k] = parse_12h_time_to_minutes(v, 1080 if k == "start_time" else 1320)
+                elif k == "days":
+                    dv = str(v).strip().lower()
+                    merged[k] = dv if dv in ("all", "weekdays", "weekends") else d["days"]
+                elif k == "expiry_bucket":
+                    eb = str(v).strip().lower()
+                    merged[k] = eb if eb in ("0dte", "1dte", "2dte", "weekly", "monthly", "perp") else d["expiry_bucket"]
+                elif k in ("tp_mode", "sl_mode"):
+                    merged[k] = "pnl" if str(v).strip().lower() == "pnl" else "pct"
+                elif k in ("max_tranches", "ratio_mult", "leverage"):
+                    try:
+                        iv = int(round(float(v)))
+                        if k == "max_tranches":
+                            merged[k] = max(1, min(10, iv))
+                        elif k == "ratio_mult":
+                            merged[k] = max(2, min(3, iv))
+                        else:
+                            merged[k] = max(1, min(200, iv))
+                    except (TypeError, ValueError):
+                        pass
+                elif k in ("otm_pct", "wing_pct", "ladder_step_pct", "tp_value", "sl_value", "tsl_activate_pct", "tsl_trail_pct"):
+                    try:
+                        fv = float(v)
+                        if k == "otm_pct":
+                            merged[k] = max(-30.0, min(30.0, fv))
+                        elif k == "wing_pct":
+                            merged[k] = max(0.5, min(20.0, fv))
+                        elif k == "ladder_step_pct":
+                            merged[k] = max(0.1, min(90.0, fv))
+                        elif k in ("tp_value", "sl_value"):
+                            merged[k] = max(0.0, fv)
+                        elif k == "tsl_activate_pct":
+                            merged[k] = max(0.0, min(500.0, fv))
+                        elif k == "tsl_trail_pct":
+                            merged[k] = max(0.5, min(100.0, fv))
+                    except (TypeError, ValueError):
+                        pass
+                else:
+                    merged[k] = str(v).strip()
+        merged["strategy_type"], merged["side"] = normalize_strategy_type(merged.get("strategy_type", "strangle"), merged.get("side", "buy"))
+        if merged["side"] == "buy" and merged["strategy_type"] not in ("future", *MULTI_LEG_TYPES):
+            merged["leverage"] = 1
+        if merged["strategy_type"] in ("straddle", "future", "iron_butterfly"):
+            merged["otm_pct"] = 0.0
+        elif merged["strategy_type"] in ("strangle", "iron_condor"):
+            merged["otm_pct"] = max(0.5, min(30.0, float(merged["otm_pct"] or 2.0)))
+        out.append(merged)
+    return out
+
+
+def evaluate_dual_schedule(
+    now_ts: Optional[float],
+    enabled: bool,
+    sessions: List[Dict[str, Any]],
+    completed_keys: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Evaluate dual-session schedule (e.g., LONG US 6PM–10PM Mon–Fri <-> SHORT Asia 11PM–12:30PM All Days)."""
+    ts = now_ts if now_ts is not None else time.time()
+    norm_sessions = _normalize_dual_sessions(sessions)
+    ck = completed_keys or {}
+    evals: List[Dict[str, Any]] = []
+    active_sess: Optional[Dict[str, Any]] = None
+    runnable_sess: Optional[Dict[str, Any]] = None
+
+    for s in norm_sessions:
+        ev = evaluate_schedule_window(ts, bool(s.get("enabled", True)), s["start_time"], s["stop_time"], s["days"])
+        inst_key = f"{s['id']}:{ev['session_date_ist']}"
+        done_today = bool(ck.get(s["id"]) == inst_key)
+        entry = {
+            **s,
+            "in_window_raw": bool(s.get("enabled", True) and ev["in_window_raw"]),
+            "day_allowed": ev["day_allowed"],
+            "is_overnight": ev["is_overnight"],
+            "duration_mins": ev["duration_mins"],
+            "session_date_ist": ev["session_date_ist"],
+            "instance_key": inst_key,
+            "completed_today": done_today,
+        }
+        evals.append(entry)
+        if entry["in_window_raw"] and active_sess is None:
+            active_sess = entry
+        if entry["in_window_raw"] and not done_today and runnable_sess is None:
+            runnable_sess = entry
+
+    # Compute the next chronological session start across the upcoming 7 days
+    dt_ist = datetime.datetime.fromtimestamp(ts, tz=IST_TZ)
+    next_sess: Optional[Dict[str, Any]] = None
+    best_delta: Optional[float] = None
+    for day_off in range(0, 8):
+        base_d = (dt_ist + datetime.timedelta(days=day_off)).date()
+        wd = base_d.weekday()
+        for s in evals:
+            if not s.get("enabled", True):
+                continue
+            df = s["days"]
+            if df == "weekdays" and wd >= 5:
+                continue
+            if df == "weekends" and wd < 5:
+                continue
+            s_mins, _ = parse_12h_time_to_minutes(s["start_time"], 1080)
+            sh, sm = divmod(s_mins, 60)
+            cand_dt = datetime.datetime(base_d.year, base_d.month, base_d.day, sh, sm, 0, tzinfo=IST_TZ)
+            delta_s = cand_dt.timestamp() - ts
+            if delta_s > 0 and (best_delta is None or delta_s < best_delta):
+                best_delta = delta_s
+                next_sess = {
+                    "id": s["id"],
+                    "name": s["name"],
+                    "side": s["side"],
+                    "strategy_type": s["strategy_type"],
+                    "start_time": s["start_time"],
+                    "stop_time": s["stop_time"],
+                    "days": s["days"],
+                    "start_ts": int(cand_dt.timestamp()),
+                    "start_label": cand_dt.strftime("%a %I:%M %p IST"),
+                }
+
+    return {
+        "enabled": bool(enabled),
+        "now_ist_12h": dt_ist.strftime("%I:%M %p IST"),
+        "active_session": active_sess,
+        "runnable_session": runnable_sess,
+        "next_session": next_sess,
+        "sessions": evals,
     }
 
 
@@ -462,6 +671,8 @@ class OptionsStrategyConfig:
     schedule_stop_time: str = "01:30 PM"   # Window stop time (IST, 12-hour AM/PM)
     schedule_days: str = "all"           # "all" | "weekdays" | "weekends"
     schedule_exit_on_stop: bool = True   # Exit open positions at Market at Stop Time (False = hold for TP/SL, block new entries)
+    dual_schedule_enabled: bool = False  # Auto-rotate between 2 configured time-window sessions (e.g. LONG 6PM–10PM <-> SHORT 11PM–12:30PM)
+    dual_sessions: List[Dict[str, Any]] = field(default_factory=default_dual_sessions)
     legs: List[Dict[str, Any]] = field(default_factory=list)  # Normalized multi-leg definitions for MULTI_LEG_TYPES
     wing_pct: float = 2.0                # Wing width % for vertical/condor/butterfly/ratio spreads (0.5..20)
     ratio_mult: int = 2                  # Ratio multiplier for ratio_call/ratio_put (2..3)
@@ -616,7 +827,7 @@ class OptionsStrategyConfig:
         if not data:
             return cfg
         for k, v in data.items():
-            if k in ("next_rules", "legs"):
+            if k in ("next_rules", "legs", "dual_sessions"):
                 continue
             if hasattr(cfg, k) and v is not None and v != "":
                 if k in ("reenter_otm_pct", "reenter_wing_pct"):
@@ -774,6 +985,10 @@ class OptionsStrategyConfig:
         cfg.short_option_margin_roe = bool(cfg.short_option_margin_roe)
         cfg.schedule_enabled = bool(cfg.schedule_enabled)
         cfg.schedule_exit_on_stop = bool(cfg.schedule_exit_on_stop)
+        cfg.dual_schedule_enabled = bool(cfg.dual_schedule_enabled)
+        cfg.dual_sessions = _normalize_dual_sessions(data.get("dual_sessions"))
+        if cfg.dual_schedule_enabled:
+            cfg.schedule_enabled = True
         sd_norm = str(cfg.schedule_days or "all").strip().lower()
         cfg.schedule_days = sd_norm if sd_norm in ("all", "weekdays", "weekends") else "all"
         _, cfg.schedule_start_time = parse_12h_time_to_minutes(cfg.schedule_start_time, 30)
@@ -837,6 +1052,8 @@ class OptionsStrategyConfig:
             "schedule_stop_time": self.schedule_stop_time,
             "schedule_days": self.schedule_days,
             "schedule_exit_on_stop": self.schedule_exit_on_stop,
+            "dual_schedule_enabled": self.dual_schedule_enabled,
+            "dual_sessions": [dict(s) for s in self.dual_sessions],
             "legs": [dict(l) for l in self.legs],
             "wing_pct": self.wing_pct,
             "ratio_mult": self.ratio_mult,
@@ -909,6 +1126,9 @@ class OptionsSpreadStrategyManager:
         self.session_resume_label: str = ""
         self.session_pause_reason: str = ""
         self._schedule_fresh_on_open: bool = False
+        self.active_dual_session_id: str = ""
+        self.active_dual_instance_key: str = ""
+        self.dual_completed_keys: Dict[str, str] = {}
         self.logs: List[Dict[str, Any]] = []
         self._load_state_locked()
 
@@ -983,6 +1203,9 @@ class OptionsSpreadStrategyManager:
                 "session_resume_label": self.session_resume_label,
                 "session_pause_reason": self.session_pause_reason,
                 "schedule_fresh_on_open": self._schedule_fresh_on_open,
+                "active_dual_session_id": self.active_dual_session_id,
+                "active_dual_instance_key": self.active_dual_instance_key,
+                "dual_completed_keys": dict(self.dual_completed_keys),
                 "logs": list(self.logs[:120]),
             }
             tmp_path = f"{self._state_file}.tmp"
@@ -1024,6 +1247,10 @@ class OptionsSpreadStrategyManager:
             self.session_resume_label = str(data.get("session_resume_label") or "")
             self.session_pause_reason = str(data.get("session_pause_reason") or "")
             self._schedule_fresh_on_open = bool(data.get("schedule_fresh_on_open", False))
+            self.active_dual_session_id = str(data.get("active_dual_session_id") or "")
+            self.active_dual_instance_key = str(data.get("active_dual_instance_key") or "")
+            raw_dck = data.get("dual_completed_keys")
+            self.dual_completed_keys = dict(raw_dck) if isinstance(raw_dck, dict) else {}
             self.logs = list(data.get("logs") or [])
             if self.status in ("PAUSED_SESSION_SL", "PAUSED_NEXT_SESSION", "PAUSED_SCHEDULE_WINDOW", "EXITED_TP", "EXITED_TSL", "EXITED_SL", "EXITED_MANUAL", "EXITED_SCHEDULE_STOP", "IDLE"):
                 self.tranches = []
@@ -1162,6 +1389,19 @@ class OptionsSpreadStrategyManager:
                     if ok and new_sd != cfg.schedule_days:
                         cfg.schedule_days = new_sd
                         sched_changed = True
+                if "dual_schedule_enabled" in body and body["dual_schedule_enabled"] is not None:
+                    ok, new_de = _normalize_rule_field("schedule_enabled", body["dual_schedule_enabled"])
+                    if ok and new_de != cfg.dual_schedule_enabled:
+                        cfg.dual_schedule_enabled = new_de
+                        if new_de:
+                            cfg.schedule_enabled = True
+                        changes.append(f"Dual Auto-Switch {'ON' if new_de else 'OFF'}")
+                        if (not new_de) and self.running and self.status == "PAUSED_SCHEDULE_WINDOW" and (not cfg.schedule_enabled):
+                            self.active_dual_session_id = ""
+                            self.status = "ARMED_WAITING_T1"
+                if "dual_sessions" in body and isinstance(body["dual_sessions"], list):
+                    cfg.dual_sessions = _normalize_dual_sessions(body["dual_sessions"])
+                    changes.append("Dual Sessions updated")
                 if sched_changed:
                     day_lbl_map = {"all": "All Days", "weekdays": "Mon–Fri", "weekends": "Sat–Sun"}
                     changes.append(
@@ -2286,6 +2526,54 @@ class OptionsSpreadStrategyManager:
             self._log("CROSS_LOCK_ERR", f"Cross-strategy lock check failed ({context}): {exc}")
         return None
 
+    def _apply_dual_session_to_cfg_locked(self, base_cfg: OptionsStrategyConfig, sess: Dict[str, Any]) -> OptionsStrategyConfig:
+        """Build a clean OptionsStrategyConfig for the active dual-schedule session while preserving global guards."""
+        st, sd = normalize_strategy_type(sess.get("strategy_type", "strangle"), sess.get("side", "buy"))
+        is_fut = st == "future"
+        lev = max(1, min(200, int(sess.get("leverage") or 1)))
+        if sd == "buy" and (not is_fut) and st not in MULTI_LEG_TYPES:
+            lev = 1
+        return OptionsStrategyConfig.from_dict(
+            {
+                **base_cfg.to_dict(),
+                "strategy_type": st,
+                "side": sd,
+                "expiry_bucket": "perp" if is_fut else str(sess.get("expiry_bucket") or "1dte"),
+                "settlement_time": "",
+                "otm_pct": 0.0 if st in ("straddle", "future", "iron_butterfly") else float(sess.get("otm_pct") if sess.get("otm_pct") is not None else 3.0),
+                "wing_pct": float(sess.get("wing_pct") or 2.0),
+                "ratio_mult": int(sess.get("ratio_mult") or 2),
+                "leverage": lev,
+                "max_tranches": max(1, min(10, int(sess.get("max_tranches") or 1))),
+                "ladder_step_pct": max(0.1, min(90.0, float(sess.get("ladder_step_pct") or 10.0))),
+                "tp_mode": str(sess.get("tp_mode") or "pct"),
+                "tp_value": float(sess.get("tp_value") if sess.get("tp_value") is not None else 0.0),
+                "sl_mode": str(sess.get("sl_mode") or "pct"),
+                "sl_value": float(sess.get("sl_value") if sess.get("sl_value") is not None else 0.0),
+                "tsl_enabled": bool(sess.get("tsl_enabled", False)),
+                "tsl_activate_pct": float(sess.get("tsl_activate_pct") if sess.get("tsl_activate_pct") is not None else 10.0),
+                "tsl_trail_pct": float(sess.get("tsl_trail_pct") if sess.get("tsl_trail_pct") is not None else 5.0),
+                "short_option_margin_roe": bool(sess.get("short_option_margin_roe", True)),
+                "auto_reenter": bool(sess.get("auto_reenter", False)),
+                "entry_spread": 0.0,
+                "schedule_enabled": True,
+                "schedule_start_time": str(sess.get("start_time") or "06:00 PM"),
+                "schedule_stop_time": str(sess.get("stop_time") or "10:00 PM"),
+                "schedule_days": str(sess.get("days") or "all"),
+                "schedule_exit_on_stop": bool(sess.get("exit_on_stop", True)),
+                "dual_schedule_enabled": True,
+                "dual_sessions": [dict(s) for s in base_cfg.dual_sessions],
+                "reenter_strategy_type": "",
+                "reenter_otm_pct": None,
+                "reenter_wing_pct": None,
+                "reenter_ratio_mult": None,
+                "reenter_side": "",
+                "reenter_expiry_bucket": "",
+                "reenter_underlying": "",
+                "next_rules": {},
+            }
+        )
+
     def start(self, body: Dict[str, Any]) -> Dict[str, Any]:
         with self._lock:
             cfg = OptionsStrategyConfig.from_dict(body)
@@ -2340,6 +2628,8 @@ class OptionsSpreadStrategyManager:
                 self.exit_summary = None
                 self.pending_exit = None
                 self._schedule_fresh_on_open = False
+                self.active_dual_session_id = ""
+                self.dual_completed_keys = {}
                 self._reset_tsl_state_locked()
                 self.status = "ARMED_WAITING_T1"
             else:
@@ -2382,6 +2672,7 @@ class OptionsSpreadStrategyManager:
                 self.running = False
                 self.pending_exit = None
                 self._schedule_fresh_on_open = False
+                self.active_dual_session_id = ""
                 self._clear_session_resume_locked()
                 if self.status not in ("EXITED_TP", "EXITED_TSL", "EXITED_SL", "EXITED_MANUAL", "EXITED_SCHEDULE_STOP", "IDLE"):
                     self.status = "STOPPED"
@@ -2415,6 +2706,8 @@ class OptionsSpreadStrategyManager:
             self._reset_tsl_state_locked()
             self.session_sl_count = 0
             self._schedule_fresh_on_open = False
+            self.active_dual_session_id = ""
+            self.dual_completed_keys = {}
             self._clear_session_resume_locked()
             self.logs = []
             self._save_state_locked()
@@ -3342,6 +3635,36 @@ class OptionsSpreadStrategyManager:
                 self._save_state_locked()
                 return self.snapshot()
 
+        # Dual-Session Auto-Switch Exit Handling (manual Force Exit always stops!)
+        if cfg.dual_schedule_enabled and status_code != "EXITED_MANUAL":
+            dual_now = evaluate_dual_schedule(self._now(), True, cfg.dual_sessions, self.dual_completed_keys)
+            own = next((s for s in dual_now["sessions"] if s["id"] == self.active_dual_session_id), None) or dual_now.get("active_session")
+            if status_code != "EXITED_SCHEDULE_STOP":
+                # Only stamp completion when exited mid-window (TP/TSL/SL) using the exact started instance key!
+                if own is not None:
+                    self.dual_completed_keys[own["id"]] = self.active_dual_instance_key or own["instance_key"]
+            still_same = bool(own is not None and own["in_window_raw"])
+            if allow_reenter and cfg.auto_reenter and still_same and status_code != "EXITED_SCHEDULE_STOP":
+                # Explicitly allow same-session re-entry if user enabled auto_reenter inside that dual slot
+                self.dual_completed_keys.pop(own["id"], None)
+                if self._auto_reenter_locked(cfg):
+                    return self.snapshot()
+            self.active_dual_session_id = ""
+            self.active_dual_instance_key = ""
+            self.running = True
+            self.status = "PAUSED_SCHEDULE_WINDOW"
+            self._reset_tsl_state_locked()
+            self._clear_session_resume_locked()
+            dual_after = evaluate_dual_schedule(self._now(), True, cfg.dual_sessions, self.dual_completed_keys)
+            nxt = dual_after.get("next_session")
+            nxt_txt = f"{nxt['name']} ({nxt['start_time']} IST · {nxt['days'].upper()})" if nxt else "next scheduled session"
+            self._log(
+                "SCHEDULE_WAIT",
+                f"Dual session complete ({status_code}). Standby until {nxt_txt}.",
+            )
+            self._save_state_locked()
+            return self.snapshot()
+
         # Trading Time Window (IST, 12-hour AM/PM) pause on stop-time close or out-of-window exit
         sched = evaluate_schedule_window(self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time, cfg.schedule_days)
         if status_code == "EXITED_SCHEDULE_STOP":
@@ -4013,54 +4336,117 @@ class OptionsSpreadStrategyManager:
                 self._sync_session_window_locked()
             self._reconcile_tsl_state_locked()
 
-            # Priority 0.75: Trading Time Window Enforcement (IST, 12-hour AM/PM + day filter)
-            sched = evaluate_schedule_window(
-                self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time, cfg.schedule_days
-            )
-            if self.running and cfg.schedule_enabled:
-                if not sched["in_window"]:
-                    if len(self.tranches) == 0:
+            # Priority 0.75: Dual-Session Auto-Switch OR Single Trading Time Window Enforcement (IST, 12-hour AM/PM)
+            if self.running and cfg.dual_schedule_enabled:
+                dual = evaluate_dual_schedule(self._now(), True, cfg.dual_sessions, self.dual_completed_keys)
+                if len(self.tranches) > 0:
+                    own = next((s for s in dual["sessions"] if s["id"] == self.active_dual_session_id), None) or dual.get("active_session")
+                    if own is not None and not own["in_window_raw"]:
+                        if own.get("exit_on_stop", True):
+                            self.last_tick_ts = int(self._now())
+                            self._exit_all_locked(
+                                f"DUAL SESSION STOP ({own['name']} · {own['stop_time']} IST)",
+                                "EXITED_SCHEDULE_STOP",
+                                allow_reenter=False,
+                            )
+                            return self.snapshot()
+                        # exit_on_stop == False: monitor TP/TSL/SL below, block new ladder entries
+                        sched = {"in_window": False}
+                    else:
+                        sched = {"in_window": True}
+                else:
+                    runnable = dual.get("runnable_session")
+                    if runnable is not None:
+                        self.active_dual_session_id = runnable["id"]
+                        self.active_dual_instance_key = runnable["instance_key"]
+                        target_cfg = self._apply_dual_session_to_cfg_locked(cfg, runnable)
+                        otm_note = f" ±{target_cfg.otm_pct:g}%" if target_cfg.strategy_type in ("strangle", "iron_condor") else ""
+                        lev_note = f" · {target_cfg.leverage}x" if (target_cfg.side == "sell" or target_cfg.is_future or target_cfg.has_short_leg) else ""
+                        self._log(
+                            "DUAL_SESSION_SWITCH",
+                            f"Auto-switching to {runnable['name']}: {target_cfg.strategy_label()}{otm_note} "
+                            f"({target_cfg.expiry_bucket.upper()}{lev_note} · TP {target_cfg.tp_value:g}% / SL {target_cfg.sl_value:g}%"
+                            f"{' · TSL ON' if target_cfg.tsl_enabled else ''}) · Window {runnable['start_time']}–{runnable['stop_time']} IST.",
+                        )
+                        if self._resolve_fresh_legs is not None:
+                            self.last_tick_ts = int(self._now())
+                            reentered = self._auto_reenter_locked(target_cfg, force_fresh_expiry=True)
+                            if reentered:
+                                return self.snapshot()
+                            if self._last_reenter_blocked_by_lock:
+                                self.running = False
+                                self.active_dual_session_id = ""
+                                self.status = "STOPPED"
+                                self._save_state_locked()
+                                return self.snapshot()
+                            # Keep waiting on retry if contracts/quotes temporarily unavailable
+                            self.active_dual_session_id = ""
+                            self.status = "PAUSED_SCHEDULE_WINDOW"
+                            self._save_state_locked()
+                            return self.snapshot()
+                        # No resolver injected (e.g., deterministic unit tests): apply session params keeping existing legs
+                        self.config = target_cfg
+                        cfg = target_cfg
+                        self.status = "ARMED_WAITING_T1"
+                        self._save_state_locked()
+                        sched = {"in_window": True}
+                    else:
                         if self.status != "PAUSED_SCHEDULE_WINDOW":
                             self.status = "PAUSED_SCHEDULE_WINDOW"
-                            self._log(
-                                "SCHEDULE_WAIT",
-                                f"Outside trading window ({sched['start_time']} – {sched['stop_time']} IST, now {sched['now_ist_12h']}). "
-                                f"Waiting to auto-start at {sched['start_time']} IST.",
+                            nxt = dual.get("next_session")
+                            nxt_txt = f"Next: {nxt['name']} at {nxt['start_time']} IST ({nxt['start_label']})" if nxt else "No upcoming enabled session"
+                            self._log("SCHEDULE_WAIT", f"Dual Auto-Switch standby (now {dual['now_ist_12h']}). {nxt_txt}.")
+                            self._save_state_locked()
+                        self.last_tick_ts = int(self._now())
+                        return self.snapshot()
+            else:
+                sched = evaluate_schedule_window(
+                    self._now(), cfg.schedule_enabled, cfg.schedule_start_time, cfg.schedule_stop_time, cfg.schedule_days
+                )
+                if self.running and cfg.schedule_enabled:
+                    if not sched["in_window"]:
+                        if len(self.tranches) == 0:
+                            if self.status != "PAUSED_SCHEDULE_WINDOW":
+                                self.status = "PAUSED_SCHEDULE_WINDOW"
+                                self._log(
+                                    "SCHEDULE_WAIT",
+                                    f"Outside trading window ({sched['start_time']} – {sched['stop_time']} IST, now {sched['now_ist_12h']}). "
+                                    f"Waiting to auto-start at {sched['start_time']} IST.",
+                                )
+                                self._save_state_locked()
+                            self.last_tick_ts = int(self._now())
+                            return self.snapshot()
+                        elif cfg.schedule_exit_on_stop:
+                            self.last_tick_ts = int(self._now())
+                            self._exit_all_locked(
+                                f"TRADING WINDOW STOP ({sched['stop_time']} IST)",
+                                "EXITED_SCHEDULE_STOP",
+                                allow_reenter=False,
                             )
-                            self._save_state_locked()
-                        self.last_tick_ts = int(self._now())
-                        return self.snapshot()
-                    elif cfg.schedule_exit_on_stop:
-                        self.last_tick_ts = int(self._now())
-                        self._exit_all_locked(
-                            f"TRADING WINDOW STOP ({sched['stop_time']} IST)",
-                            "EXITED_SCHEDULE_STOP",
-                            allow_reenter=False,
+                            return self.snapshot()
+                        # else: schedule_exit_on_stop == False -> allow TP/TSL/SL monitoring below, but block new ladder tranches!
+                    elif self.status == "PAUSED_SCHEDULE_WINDOW":
+                        need_fresh = bool(self._schedule_fresh_on_open)
+                        self._schedule_fresh_on_open = False
+                        self._log(
+                            "SCHEDULE_START",
+                            f"Trading window OPEN ({sched['start_time']} – {sched['stop_time']} IST, now {sched['now_ist_12h']}) — starting strategy.",
                         )
-                        return self.snapshot()
-                    # else: schedule_exit_on_stop == False -> allow TP/TSL/SL monitoring below, but block new ladder tranches!
-                elif self.status == "PAUSED_SCHEDULE_WINDOW":
-                    need_fresh = bool(self._schedule_fresh_on_open)
+                        if need_fresh and self._resolve_fresh_legs is not None:
+                            reentered = self._auto_reenter_locked(cfg, force_fresh_expiry=True)
+                            if reentered:
+                                return self.snapshot()
+                            if self._last_reenter_blocked_by_lock:
+                                self.running = False
+                                self.status = "STOPPED"
+                                self._save_state_locked()
+                                return self.snapshot()
+                        self.status = "ARMED_WAITING_T1"
+                        self._save_state_locked()
+                elif self.running and (not cfg.schedule_enabled) and self.status == "PAUSED_SCHEDULE_WINDOW":
                     self._schedule_fresh_on_open = False
-                    self._log(
-                        "SCHEDULE_START",
-                        f"Trading window OPEN ({sched['start_time']} – {sched['stop_time']} IST, now {sched['now_ist_12h']}) — starting strategy.",
-                    )
-                    if need_fresh and self._resolve_fresh_legs is not None:
-                        reentered = self._auto_reenter_locked(cfg, force_fresh_expiry=True)
-                        if reentered:
-                            return self.snapshot()
-                        if self._last_reenter_blocked_by_lock:
-                            self.running = False
-                            self.status = "STOPPED"
-                            self._save_state_locked()
-                            return self.snapshot()
                     self.status = "ARMED_WAITING_T1"
                     self._save_state_locked()
-            elif self.running and (not cfg.schedule_enabled) and self.status == "PAUSED_SCHEDULE_WINDOW":
-                self._schedule_fresh_on_open = False
-                self.status = "ARMED_WAITING_T1"
-                self._save_state_locked()
 
             quotes = self._combined_quotes(cfg)
             if quotes["ok"]:
@@ -4231,6 +4617,15 @@ class OptionsSpreadStrategyManager:
                         cfg.schedule_days if cfg else "all",
                     ),
                     "exit_on_stop": bool(cfg.schedule_exit_on_stop) if cfg else True,
+                },
+                "dual_schedule": {
+                    **evaluate_dual_schedule(
+                        self._now(),
+                        cfg.dual_schedule_enabled if cfg else False,
+                        cfg.dual_sessions if cfg else default_dual_sessions(),
+                        self.dual_completed_keys,
+                    ),
+                    "active_session_id": self.active_dual_session_id,
                 },
                 "realized_pnl_usd": self.realized_pnl_usd,
                 "exit_summary": dict(self.exit_summary) if self.exit_summary else None,
