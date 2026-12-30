@@ -8320,6 +8320,53 @@ a:focus-visible {
   }
 }
 
+/* Volume Profile Manager Grid & Rows */
+.vp-add-grid {
+  display: grid;
+  grid-template-columns: 1.35fr 0.65fr 0.65fr 0.7fr 0.8fr 42px auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.vp-row {
+  display: grid;
+  grid-template-columns: 28px 1.25fr 56px 52px 54px 74px 28px 40px 36px 26px;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+
+.vp-row.is-hidden {
+  opacity: 0.45;
+}
+
+.vp-row input[type="number"],
+.vp-row select {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 5px;
+  font-size: 10.5px;
+  font-family: "IBM Plex Mono", monospace;
+}
+
+.vp-row .qc-color-input {
+  width: 26px;
+  height: 24px;
+  margin: 0;
+}
+
+@media (max-width: 680px) {
+  .vp-add-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .vp-row {
+    grid-template-columns: 28px 1fr 56px 52px 26px;
+  }
+}
+
 /* ==========================================================================
    CONSOLIDATED UI/UX LAYOUT & OVERLAP FIXES (2026-12-25)
    ========================================================================== */

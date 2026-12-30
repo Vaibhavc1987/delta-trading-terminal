@@ -311,6 +311,7 @@
       pane.chart.setMovingAverages(state.maIndicators);
       pane.chart.setSupertrends(state.supertrends || []);
       pane.chart.setVwaps(state.vwaps || []);
+      pane.chart.setVolumeProfiles(state.volumeProfiles || []);
     });
     chart = state.panes[0].chart;
     syncMaIndicatorsToCharts();
@@ -9734,8 +9735,177 @@
     } catch (_) {}
   }
 
+  const VP_STORAGE_KEY = "delta_chart_vp_indicators_v1";
+  const VP_SCOPES = [
+    ["visible", "VRVP (Visible)"],
+    ["session_ist", "BTC 5:30 PM IST"],
+    ["session_utc", "Daily (UTC)"],
+    ["all", "Full Chart"],
+  ];
+  const DEFAULT_VP_PROFILES = [
+    {
+      id: "vp_default_vrvp",
+      scope: "visible",
+      rows: 36,
+      valueAreaPct: 70,
+      widthPct: 24,
+      side: "right",
+      upColor: "#22c58b",
+      downColor: "#ef5b67",
+      pocColor: "#f59e0b",
+      vaColor: "#38bdf8",
+      showPoc: true,
+      showVa: true,
+      visible: true,
+    },
+  ];
+
+  function loadVolumeProfiles() {
+    try {
+      const raw = localStorage.getItem(VP_STORAGE_KEY);
+      if (raw === null) {
+        state.volumeProfiles = DEFAULT_VP_PROFILES.map((x) => ({ ...x }));
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      const isHex = (c, fb) => (typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c) ? c.toLowerCase() : fb);
+      state.volumeProfiles = Array.isArray(parsed)
+        ? parsed
+            .filter((x) => x && typeof x === "object")
+            .map((x) => ({
+              id: String(x.id || `vp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+              scope: VP_SCOPES.some(([v]) => v === String(x.scope || "")) ? String(x.scope) : "visible",
+              rows: Math.max(12, Math.min(120, Math.round(Number(x.rows) || 36))),
+              valueAreaPct: Math.max(50, Math.min(90, Math.round(Number(x.valueAreaPct) || 70))),
+              widthPct: Math.max(10, Math.min(45, Math.round(Number(x.widthPct) || 24))),
+              side: String(x.side || "right") === "left" ? "left" : "right",
+              upColor: isHex(x.upColor, "#22c58b"),
+              downColor: isHex(x.downColor, "#ef5b67"),
+              pocColor: isHex(x.pocColor, "#f59e0b"),
+              vaColor: isHex(x.vaColor, "#38bdf8"),
+              showPoc: x.showPoc !== false,
+              showVa: x.showVa !== false,
+              visible: x.visible !== false,
+            }))
+        : [];
+    } catch (_) {
+      state.volumeProfiles = DEFAULT_VP_PROFILES.map((x) => ({ ...x }));
+    }
+  }
+
+  function saveVolumeProfiles() {
+    try {
+      localStorage.setItem(VP_STORAGE_KEY, JSON.stringify(state.volumeProfiles || []));
+    } catch (_) {}
+  }
+
+  function addVolumeProfile({
+    scope = "visible",
+    rows = 36,
+    valueAreaPct = 70,
+    widthPct = 24,
+    side = "right",
+    pocColor = "#f59e0b",
+    showPoc = true,
+    showVa = true,
+  } = {}) {
+    if (!Array.isArray(state.volumeProfiles)) state.volumeProfiles = [];
+    const isHex = (c, fb) => (typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c) ? c.toLowerCase() : fb);
+    state.volumeProfiles.push({
+      id: `vp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      scope: VP_SCOPES.some(([v]) => v === String(scope || "")) ? String(scope) : "visible",
+      rows: Math.max(12, Math.min(120, Math.round(Number(rows) || 36))),
+      valueAreaPct: Math.max(50, Math.min(90, Math.round(Number(valueAreaPct) || 70))),
+      widthPct: Math.max(10, Math.min(45, Math.round(Number(widthPct) || 24))),
+      side: String(side || "right") === "left" ? "left" : "right",
+      upColor: "#22c58b",
+      downColor: "#ef5b67",
+      pocColor: isHex(pocColor, "#f59e0b"),
+      vaColor: "#38bdf8",
+      showPoc: showPoc !== false,
+      showVa: showVa !== false,
+      visible: true,
+    });
+    saveVolumeProfiles();
+    syncMaIndicatorsToCharts();
+    renderVpManagerList();
+  }
+
+  function renderVpManagerList() {
+    const host = document.getElementById("vpActiveList");
+    if (!host) return;
+    const list = state.volumeProfiles || [];
+    if (!list.length) {
+      host.innerHTML = '<div class="ma-empty">No Volume Profile added yet. Click a quick preset above to plot VRVP, POC &amp; Value Area.</div>';
+      return;
+    }
+    host.innerHTML = list
+      .map((vp) => {
+        const scOpts = VP_SCOPES.map(([val, lbl]) => `<option value="${val}"${vp.scope === val ? " selected" : ""}>${lbl}</option>`).join("");
+        const sideOpts = [["right", "Right"], ["left", "Left"]].map(([val, lbl]) => `<option value="${val}"${vp.side === val ? " selected" : ""}>${lbl}</option>`).join("");
+        return `
+        <div class="vp-row${vp.visible === false ? " is-hidden" : ""}" data-vp-id="${vp.id}">
+          <button type="button" class="ma-eye-btn" data-vp-act="toggle" title="${vp.visible === false ? "Show" : "Hide"}">${vp.visible === false ? "○" : "●"}</button>
+          <select data-vp-field="scope" title="Profile Scope" aria-label="Volume Profile scope">${scOpts}</select>
+          <input type="number" data-vp-field="rows" value="${vp.rows}" min="12" max="120" step="2" title="Price Bins" aria-label="Volume Profile rows" />
+          <input type="number" data-vp-field="valueAreaPct" value="${vp.valueAreaPct}" min="50" max="90" step="5" title="Value Area %" aria-label="Value Area percent" />
+          <input type="number" data-vp-field="widthPct" value="${vp.widthPct}" min="10" max="45" step="2" title="Width %" aria-label="Histogram width percent" />
+          <select data-vp-field="side" title="Dock Side" aria-label="Volume Profile side">${sideOpts}</select>
+          <input type="color" class="qc-color-input" data-vp-field="pocColor" value="${vp.pocColor}" title="POC Color" aria-label="POC color" />
+          <button type="button" class="st-flag-btn${vp.showPoc !== false ? " active" : ""}" data-vp-act="poc" title="Toggle Point of Control line">POC</button>
+          <button type="button" class="st-flag-btn${vp.showVa !== false ? " active" : ""}" data-vp-act="va" title="Toggle Value Area (VAH/VAL) bands">VA</button>
+          <button type="button" class="ma-del-btn" data-vp-act="delete" title="Remove Volume Profile">✕</button>
+        </div>`;
+      })
+      .join("");
+
+    host.querySelectorAll(".vp-row").forEach((row) => {
+      const id = row.dataset.vpId;
+      const item = state.volumeProfiles.find((x) => x.id === id);
+      if (!item) return;
+      row.querySelector('[data-vp-act="toggle"]')?.addEventListener("click", () => {
+        item.visible = item.visible === false ? true : false;
+        saveVolumeProfiles();
+        syncMaIndicatorsToCharts();
+        renderVpManagerList();
+      });
+      row.querySelector('[data-vp-act="poc"]')?.addEventListener("click", () => {
+        item.showPoc = item.showPoc === false ? true : false;
+        saveVolumeProfiles();
+        syncMaIndicatorsToCharts();
+        renderVpManagerList();
+      });
+      row.querySelector('[data-vp-act="va"]')?.addEventListener("click", () => {
+        item.showVa = item.showVa === false ? true : false;
+        saveVolumeProfiles();
+        syncMaIndicatorsToCharts();
+        renderVpManagerList();
+      });
+      row.querySelector('[data-vp-act="delete"]')?.addEventListener("click", () => {
+        state.volumeProfiles = state.volumeProfiles.filter((x) => x.id !== id);
+        saveVolumeProfiles();
+        syncMaIndicatorsToCharts();
+        renderVpManagerList();
+      });
+      row.querySelectorAll("[data-vp-field]").forEach((ctrl) => {
+        const field = ctrl.dataset.vpField;
+        const applyField = () => {
+          if (field === "scope") item.scope = String(ctrl.value);
+          else if (field === "rows") item.rows = Math.max(12, Math.min(120, Math.round(Number(ctrl.value) || 36)));
+          else if (field === "valueAreaPct") item.valueAreaPct = Math.max(50, Math.min(90, Math.round(Number(ctrl.value) || 70)));
+          else if (field === "widthPct") item.widthPct = Math.max(10, Math.min(45, Math.round(Number(ctrl.value) || 24)));
+          else if (field === "side") item.side = String(ctrl.value) === "left" ? "left" : "right";
+          else if (field === "pocColor" && /^#[0-9a-fA-F]{6}$/.test(ctrl.value)) item.pocColor = ctrl.value.toLowerCase();
+          saveVolumeProfiles();
+          syncMaIndicatorsToCharts();
+        };
+        ctrl.addEventListener(field === "pocColor" ? "input" : "change", applyField);
+      });
+    });
+  }
+
   function setIndicatorsModalTab(tab) {
-    const t = tab === "supertrend" ? "supertrend" : tab === "vwap" ? "vwap" : "ma";
+    const t = tab === "supertrend" ? "supertrend" : tab === "vwap" ? "vwap" : tab === "vp" ? "vp" : "ma";
     state.indModalTab = t;
     document.querySelectorAll("#indModalTabs [data-ind-tab]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.indTab === t);
@@ -9743,6 +9913,7 @@
     document.getElementById("indPaneMa")?.classList.toggle("hidden", t !== "ma");
     document.getElementById("indPaneSupertrend")?.classList.toggle("hidden", t !== "supertrend");
     document.getElementById("indPaneVwap")?.classList.toggle("hidden", t !== "vwap");
+    document.getElementById("indPaneVp")?.classList.toggle("hidden", t !== "vp");
     const clrBtn = document.getElementById("btnClearAllMas");
     if (clrBtn) {
       if (t === "supertrend") {
@@ -9751,6 +9922,9 @@
       } else if (t === "vwap") {
         clrBtn.textContent = "CLEAR VWAPs";
         clrBtn.disabled = (state.vwaps || []).length === 0;
+      } else if (t === "vp") {
+        clrBtn.textContent = "CLEAR PROFILES";
+        clrBtn.disabled = (state.volumeProfiles || []).length === 0;
       } else {
         clrBtn.textContent = "CLEAR MAs";
         clrBtn.disabled = (state.maIndicators || []).length === 0;
@@ -9762,22 +9936,26 @@
     const maList = state.maIndicators || [];
     const stList = state.supertrends || [];
     const vwapList = state.vwaps || [];
+    const vpList = state.volumeProfiles || [];
     state.panes.forEach((p) => {
       p.chart?.setMovingAverages?.(maList);
       p.chart?.setSupertrends?.(stList);
       p.chart?.setVwaps?.(vwapList);
+      p.chart?.setVolumeProfiles?.(vpList);
     });
     state.quickChart.panes.forEach((p) => {
       p.chart?.setMovingAverages?.(maList);
       p.chart?.setSupertrends?.(stList);
       p.chart?.setVwaps?.(vwapList);
+      p.chart?.setVolumeProfiles?.(vpList);
     });
 
     const visMa = maList.filter((m) => m.visible !== false).length;
     const visSt = stList.filter((s) => s.visible !== false).length;
     const visVwap = vwapList.filter((v) => v.visible !== false).length;
-    const visCount = visMa + visSt + visVwap;
-    const totalCount = maList.length + stList.length + vwapList.length;
+    const visVp = vpList.filter((v) => v.visible !== false).length;
+    const visCount = visMa + visSt + visVwap + visVp;
+    const totalCount = maList.length + stList.length + vwapList.length + vpList.length;
     const qcBtn = document.getElementById("btnQcMaIndicators");
     const qcBadge = document.getElementById("qcMaCountBadge");
     if (qcBtn) qcBtn.classList.toggle("active", visCount > 0);
@@ -9789,7 +9967,7 @@
     if (futBtn) {
       futBtn.classList.toggle("active-toggle", visCount > 0);
       futBtn.textContent = visCount > 0 ? `fx IND (${visCount})` : "fx IND";
-      futBtn.title = "Add / Edit Chart Indicators (Moving Averages, Supertrend & VWAP)";
+      futBtn.title = "Add / Edit Chart Indicators (Moving Averages, Supertrend, VWAP & Volume Profile)";
     }
     const cntMa = document.getElementById("indTabCntMa");
     if (cntMa) cntMa.textContent = String(maList.length);
@@ -9797,6 +9975,8 @@
     if (cntSt) cntSt.textContent = String(stList.length);
     const cntVwap = document.getElementById("indTabCntVwap");
     if (cntVwap) cntVwap.textContent = String(vwapList.length);
+    const cntVp = document.getElementById("indTabCntVp");
+    if (cntVp) cntVp.textContent = String(vpList.length);
     const noteEl = document.getElementById("maCountNote");
     if (noteEl) {
       noteEl.textContent = `${totalCount} indicator${totalCount === 1 ? "" : "s"} (${visCount} visible)`;
@@ -9808,6 +9988,8 @@
           ? stList.length === 0
           : state.indModalTab === "vwap"
           ? vwapList.length === 0
+          : state.indModalTab === "vp"
+          ? vpList.length === 0
           : maList.length === 0;
     }
   }
@@ -10090,6 +10272,7 @@
     renderMaManagerList();
     renderSupertrendManagerList();
     renderVwapManagerList();
+    renderVpManagerList();
     syncMaIndicatorsToCharts();
     openModal("modalMaIndicators");
   }
@@ -10098,6 +10281,7 @@
     loadMaIndicators();
     loadSupertrends();
     loadVwaps();
+    loadVolumeProfiles();
     state.indModalTab = "ma";
     document.getElementById("btnQcMaIndicators")?.addEventListener("click", () => openMaIndicatorsModal());
     document.getElementById("btnFutMaIndicators")?.addEventListener("click", () => openMaIndicatorsModal());
@@ -10161,6 +10345,28 @@
         });
       });
     });
+    document.getElementById("btnAddVp")?.addEventListener("click", () => {
+      addVolumeProfile({
+        scope: document.getElementById("vpNewScope")?.value || "visible",
+        rows: document.getElementById("vpNewRows")?.value || 36,
+        valueAreaPct: document.getElementById("vpNewVaPct")?.value || 70,
+        widthPct: document.getElementById("vpNewWidthPct")?.value || 24,
+        side: document.getElementById("vpNewSide")?.value || "right",
+        pocColor: document.getElementById("vpNewPocColor")?.value || "#f59e0b",
+      });
+    });
+    document.querySelectorAll("[data-vp-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [scope, rStr, vaStr, side] = String(btn.dataset.vpPreset || "visible:36:70:right").split(":");
+        addVolumeProfile({
+          scope,
+          rows: Number(rStr) || 36,
+          valueAreaPct: Number(vaStr) || 70,
+          side: side || "right",
+          pocColor: scope === "session_ist" ? "#f59e0b" : scope === "session_utc" ? "#38bdf8" : "#eab308",
+        });
+      });
+    });
     document.getElementById("btnClearAllMas")?.addEventListener("click", () => {
       if (state.indModalTab === "supertrend") {
         state.supertrends = [];
@@ -10170,6 +10376,10 @@
         state.vwaps = [];
         saveVwaps();
         renderVwapManagerList();
+      } else if (state.indModalTab === "vp") {
+        state.volumeProfiles = [];
+        saveVolumeProfiles();
+        renderVpManagerList();
       } else {
         state.maIndicators = [];
         saveMaIndicators();
@@ -10385,6 +10595,7 @@
       pane.chart.setMovingAverages(state.maIndicators || []);
       pane.chart.setSupertrends(state.supertrends || []);
       pane.chart.setVwaps(state.vwaps || []);
+      pane.chart.setVolumeProfiles(state.volumeProfiles || []);
       pane.chart.setDrawStyle({ color: state.quickChart.drawColor, width: state.quickChart.drawWidth });
       pane.chart.setDrawingCallbacks({
         onDrawingsChange: (lines) => {

@@ -78,6 +78,10 @@
       this._vwapCache = [];     // { vwap, result: { values, upper, lower, breaks } }
       this._vwapCacheDirty = true;
 
+      // Volume Profile Indicators (VRVP / BTC 5:30 PM IST / Daily UTC / Full-Range)
+      this.volumeProfiles = []; // { id, scope, rows, valueAreaPct, widthPct, side, upColor, downColor, pocColor, vaColor, showPoc, showVa, visible }
+      this._vpCache = new Map();
+
       // Active setup model for chart-level pattern isolation (sfc3 | breakout | supertrend)
       this.activeModel = null;
       // Optional server-computed strategy series for pixel-exact Supertrend+EMA200 overlay
@@ -133,6 +137,7 @@
       this._maCacheDirty = true;
       this._stCacheDirty = true;
       this._vwapCacheDirty = true;
+      this._vpCache.clear();
       this._stratCacheDirty = true;
       if (!preserveView || prevLen === 0) {
         this.fitToRecent();
@@ -259,7 +264,7 @@
       this._ensureMaCache();
       this._ensureStCache();
       this._ensureVwapCache();
-      if ((!this._maCache.length && !this._stCache.length && !this._vwapCache.length) || barIdx < 0 || barIdx >= this.candles.length) return;
+      if ((!this._maCache.length && !this._stCache.length && !this._vwapCache.length && !this.volumeProfiles.some((v) => v.visible !== false)) || barIdx < 0 || barIdx >= this.candles.length) return;
       ctx.save();
       ctx.font = "600 9.5px 'IBM Plex Mono', monospace";
       ctx.textBaseline = "middle";
@@ -362,6 +367,210 @@
         ctx.fillStyle = "#e2e8f0";
         ctx.fillText(valTxt, cx + 12 + lblW, cy + rowH / 2 + 0.5);
         cx += pillW + gap;
+      }
+      const vpTagMap = { visible: "VRVP", session_ist: "IST", session_utc: "D", all: "ALL" };
+      for (const vp of this.volumeProfiles) {
+        if (vp.visible === false) continue;
+        const res = this._lastVpResults ? this._lastVpResults.get(vp.id) : null;
+        if (!res) continue;
+        const lbl = `VP(${vpTagMap[vp.scope] || "VRVP"})`;
+        const valTxt = `POC ${formatPrice(res.pocPrice)} · VA ${formatPrice(res.valPrice)}–${formatPrice(res.vahPrice)}`;
+        const fullTxt = `${lbl} ${valTxt}`;
+        const pillW = Math.ceil(ctx.measureText(fullTxt).width) + 18;
+        if (cx + pillW > x + maxW && cx > x) {
+          cx = x;
+          cy += rowH + 3;
+        }
+        ctx.fillStyle = "rgba(9, 13, 20, 0.78)";
+        ctx.strokeStyle = hexToRgba(vp.pocColor, 0.45);
+        ctx.lineWidth = 1;
+        drawRoundedRectPath(ctx, cx, cy, pillW, rowH, 3);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = vp.pocColor;
+        ctx.beginPath();
+        ctx.arc(cx + 6.5, cy + rowH / 2, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = vp.pocColor;
+        ctx.fillText(lbl, cx + 12, cy + rowH / 2 + 0.5);
+        const lblW = ctx.measureText(lbl + " ").width;
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillText(valTxt, cx + 12 + lblW, cy + rowH / 2 + 0.5);
+        cx += pillW + gap;
+      }
+      ctx.restore();
+    }
+
+    setVolumeProfiles(list) {
+      const validScopes = new Set(["visible", "session_ist", "session_utc", "all"]);
+      const clean = [];
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (!item) continue;
+          const scope = validScopes.has(String(item.scope || "")) ? String(item.scope) : "visible";
+          const rows = Math.max(12, Math.min(120, Math.round(Number(item.rows) || 36)));
+          const valueAreaPct = Math.max(50, Math.min(90, Math.round(Number(item.valueAreaPct) || 70)));
+          const widthPct = Math.max(10, Math.min(45, Math.round(Number(item.widthPct) || 24)));
+          const side = String(item.side || "right") === "left" ? "left" : "right";
+          const isHex = (c, fb) => (typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c) ? c.toLowerCase() : fb);
+          clean.push({
+            id: String(item.id || `vp_${scope}_${rows}`),
+            scope,
+            rows,
+            valueAreaPct,
+            widthPct,
+            side,
+            upColor: isHex(item.upColor, "#22c58b"),
+            downColor: isHex(item.downColor, "#ef5b67"),
+            pocColor: isHex(item.pocColor, "#f59e0b"),
+            vaColor: isHex(item.vaColor, "#38bdf8"),
+            showPoc: item.showPoc !== false,
+            showVa: item.showVa !== false,
+            visible: item.visible !== false,
+          });
+        }
+      }
+      this.volumeProfiles = clean;
+      this._vpCache.clear();
+      this.render();
+    }
+
+    _getVpResult(vp, iStart, iEnd) {
+      if (!this.candles.length) return null;
+      const last = this.candles[this.candles.length - 1];
+      const key = `${vp.id}|${this.candles.length}|${last.time}|${last.close}|${last.volume}|${vp.scope === "visible" ? `${iStart}:${iEnd}` : "fixed"}|${vp.rows}|${vp.valueAreaPct}`;
+      const hit = this._vpCache.get(vp.id);
+      if (hit && hit.key === key) return hit.result;
+      const res = computeVolumeProfile(this.candles, iStart, iEnd, vp);
+      this._vpCache.set(vp.id, { key, result: res });
+      return res;
+    }
+
+    _drawVolumeProfiles(ctx, iStart, iEnd, padL, plotW, padT, plotH, yForPrice) {
+      this._lastVpResults = new Map();
+      if (!this.volumeProfiles.length || !this.candles.length) return;
+      ctx.save();
+      for (const vp of this.volumeProfiles) {
+        if (vp.visible === false) continue;
+        const res = this._getVpResult(vp, iStart, iEnd);
+        if (!res || !res.bins.length || res.maxBinVol <= 0) continue;
+        this._lastVpResults.set(vp.id, res);
+
+        const maxBarW = Math.max(24, plotW * (vp.widthPct / 100));
+        const isLeft = vp.side === "left";
+
+        // Subtle Value Area shading band
+        if (vp.showVa) {
+          const yVah = yForPrice(res.vahPrice);
+          const yVal = yForPrice(res.valPrice);
+          const topVa = Math.min(yVah, yVal);
+          const hVa = Math.max(1, Math.abs(yVal - yVah));
+          ctx.fillStyle = hexToRgba(vp.vaColor, 0.045);
+          ctx.fillRect(padL, topVa, plotW, hVa);
+        }
+
+        // Histogram bins (Up / Down polarity)
+        for (let idx = 0; idx < res.bins.length; idx++) {
+          const b = res.bins[idx];
+          if (b.total <= 0) continue;
+          const yTop = yForPrice(b.high);
+          const yBot = yForPrice(b.low);
+          if (Math.max(yTop, yBot) < padT - 20 || Math.min(yTop, yBot) > padT + plotH + 20) continue;
+          const bh = Math.max(1.5, Math.abs(yBot - yTop) - 1);
+          const yDraw = Math.min(yTop, yBot) + 0.5;
+          const barW = (b.total / res.maxBinVol) * maxBarW;
+          const upFrac = b.up / b.total;
+          const upW = barW * upFrac;
+          const dnW = Math.max(0, barW - upW);
+          const inVa = idx >= res.vaLo && idx <= res.vaHi;
+          const isPoc = idx === res.pocIdx;
+          const alpha = isPoc ? 0.62 : inVa ? 0.38 : 0.16;
+
+          if (isLeft) {
+            if (upW > 0.3) {
+              ctx.fillStyle = hexToRgba(vp.upColor, alpha);
+              ctx.fillRect(padL, yDraw, upW, bh);
+            }
+            if (dnW > 0.3) {
+              ctx.fillStyle = hexToRgba(vp.downColor, alpha);
+              ctx.fillRect(padL + upW, yDraw, dnW, bh);
+            }
+            if (isPoc) {
+              ctx.strokeStyle = hexToRgba(vp.pocColor, 0.9);
+              ctx.lineWidth = 1;
+              ctx.strokeRect(padL + 0.5, yDraw, Math.max(1, barW), bh);
+            }
+          } else {
+            const xStart = padL + plotW - barW;
+            if (dnW > 0.3) {
+              ctx.fillStyle = hexToRgba(vp.downColor, alpha);
+              ctx.fillRect(xStart, yDraw, dnW, bh);
+            }
+            if (upW > 0.3) {
+              ctx.fillStyle = hexToRgba(vp.upColor, alpha);
+              ctx.fillRect(xStart + dnW, yDraw, upW, bh);
+            }
+            if (isPoc) {
+              ctx.strokeStyle = hexToRgba(vp.pocColor, 0.9);
+              ctx.lineWidth = 1;
+              ctx.strokeRect(xStart, yDraw, Math.max(1, barW), bh);
+            }
+          }
+        }
+
+        // VAH / VAL dashed lines + crisp labels
+        ctx.font = "600 9px 'IBM Plex Mono', monospace";
+        if (vp.showVa) {
+          const yVah = yForPrice(res.vahPrice);
+          const yVal = yForPrice(res.valPrice);
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = hexToRgba(vp.vaColor, 0.65);
+          ctx.lineWidth = 1;
+          for (const [yL, tag] of [[yVah, "VAH"], [yVal, "VAL"]]) {
+            if (yL >= padT && yL <= padT + plotH) {
+              ctx.beginPath();
+              ctx.moveTo(padL, yL);
+              ctx.lineTo(padL + plotW, yL);
+              ctx.stroke();
+              const lx = isLeft ? padL + 6 : padL + plotW - 6;
+              ctx.textAlign = isLeft ? "left" : "right";
+              ctx.textBaseline = tag === "VAH" ? "bottom" : "top";
+              ctx.fillStyle = hexToRgba(vp.vaColor, 0.92);
+              ctx.fillText(tag, lx, tag === "VAH" ? yL - 2 : yL + 2);
+            }
+          }
+          ctx.setLineDash([]);
+        }
+
+        // POC solid highlighted line + price tag
+        if (vp.showPoc) {
+          const yPoc = yForPrice(res.pocPrice);
+          if (yPoc >= padT && yPoc <= padT + plotH) {
+            ctx.strokeStyle = hexToRgba(vp.pocColor, 0.9);
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(padL, yPoc);
+            ctx.lineTo(padL + plotW, yPoc);
+            ctx.stroke();
+
+            const pocTxt = `POC ${formatPrice(res.pocPrice)}`;
+            const tw = Math.ceil(ctx.measureText(pocTxt).width) + 8;
+            const tx = isLeft ? padL + 6 : padL + plotW - tw - 6;
+            const ty = Math.max(padT + 2, Math.min(padT + plotH - 16, yPoc - 7));
+            ctx.fillStyle = "rgba(9, 13, 20, 0.88)";
+            ctx.strokeStyle = hexToRgba(vp.pocColor, 0.85);
+            ctx.lineWidth = 1;
+            drawRoundedRectPath(ctx, tx, ty, tw, 14, 3);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = vp.pocColor;
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(pocTxt, tx + 4, ty + 7.5);
+          }
+        }
       }
       ctx.restore();
     }
@@ -1743,9 +1952,10 @@
         }
       }
 
-      // Draw translucent Supertrend & VWAP band fills behind candlesticks
+      // Draw translucent Supertrend, VWAP band fills & Volume Profile behind candlesticks
       this._drawSupertrendFills(ctx, iStart, iEnd, xForBar, yForPrice);
       this._drawVwapFills(ctx, iStart, iEnd, xForBar, yForPrice);
+      this._drawVolumeProfiles(ctx, iStart, iEnd, padL, plotW, padT, plotH, yForPrice);
 
       // Candlesticks
       for (let i = iStart; i <= iEnd; i++) {
@@ -1917,7 +2127,8 @@
       this._ensureMaCache();
       this._ensureStCache();
       this._ensureVwapCache();
-      if (this._maCache.length || this._stCache.length || this._vwapCache.length) {
+      const hasVisVp = this.volumeProfiles.some((v) => v.visible !== false);
+      if (this._maCache.length || this._stCache.length || this._vwapCache.length || hasVisVp) {
         this._drawMaLegend(ctx, hudBarIdx, padL + 6, padT + 22, plotW - 12);
       }
 
@@ -3650,8 +3861,127 @@
     return { values, upper, lower, breaks };
   }
 
+  function computeVolumeProfile(candles, iStart, iEnd, vpCfg) {
+    const n = candles.length;
+    if (!n) return null;
+    const scope = String((vpCfg && vpCfg.scope) || "visible");
+    const rows = Math.max(12, Math.min(120, Math.round(Number(vpCfg && vpCfg.rows) || 36)));
+    const vaPct = Math.max(50, Math.min(90, Number(vpCfg && vpCfg.valueAreaPct) || 70));
+
+    let sIdx = 0;
+    let eIdx = n - 1;
+    if (scope === "visible") {
+      sIdx = Math.max(0, Math.min(n - 1, Math.floor(iStart)));
+      eIdx = Math.max(sIdx, Math.min(n - 1, Math.ceil(iEnd)));
+    } else if (scope === "session_ist" || scope === "session_utc") {
+      const offset = scope === "session_ist" ? 43200 : 0; // 12:00 UTC = 17:30 IST
+      const lastBucket = Math.floor((Number(candles[n - 1].time || 0) - offset) / 86400);
+      for (let i = n - 1; i >= 0; i--) {
+        const b = Math.floor((Number(candles[i].time || 0) - offset) / 86400);
+        if (b !== lastBucket) {
+          sIdx = i + 1;
+          break;
+        }
+      }
+    }
+
+    let minLow = Infinity;
+    let maxHigh = -Infinity;
+    for (let i = sIdx; i <= eIdx; i++) {
+      const lo = Number(candles[i].low);
+      const hi = Number(candles[i].high);
+      if (isFinite(lo) && lo < minLow) minLow = lo;
+      if (isFinite(hi) && hi > maxHigh) maxHigh = hi;
+    }
+    if (!isFinite(minLow) || !isFinite(maxHigh) || maxHigh <= minLow) return null;
+
+    const step = (maxHigh - minLow) / rows;
+    const bins = new Array(rows);
+    for (let k = 0; k < rows; k++) {
+      const lo = minLow + k * step;
+      const hi = k === rows - 1 ? maxHigh : lo + step;
+      bins[k] = { low: lo, high: hi, mid: (lo + hi) * 0.5, up: 0, down: 0, total: 0 };
+    }
+
+    let totalVol = 0;
+    for (let i = sIdx; i <= eIdx; i++) {
+      const c = candles[i];
+      const vol = Math.max(0, Number(c.volume) || 0);
+      if (vol <= 0) continue;
+      const lo = Number(c.low);
+      const hi = Number(c.high);
+      const op = Number(c.open);
+      const cl = Number(c.close);
+      if (!isFinite(lo) || !isFinite(hi)) continue;
+      const span = hi - lo;
+      const upFrac = span > 0 ? Math.max(0, Math.min(1, (cl - lo) / span)) : (cl >= op ? 1 : 0);
+      const loBin = Math.max(0, Math.min(rows - 1, Math.floor((lo - minLow) / step)));
+      const hiBin = Math.max(loBin, Math.min(rows - 1, Math.floor((hi - minLow) / step)));
+      if (loBin === hiBin || span <= 0) {
+        bins[loBin].up += vol * upFrac;
+        bins[loBin].down += vol * (1 - upFrac);
+        bins[loBin].total += vol;
+      } else {
+        for (let k = loBin; k <= hiBin; k++) {
+          const ov = Math.max(0, Math.min(hi, bins[k].high) - Math.max(lo, bins[k].low));
+          if (ov <= 0) continue;
+          const part = vol * (ov / span);
+          bins[k].up += part * upFrac;
+          bins[k].down += part * (1 - upFrac);
+          bins[k].total += part;
+        }
+      }
+      totalVol += vol;
+    }
+
+    if (totalVol <= 0) return null;
+
+    let pocIdx = 0;
+    let maxBinVol = bins[0].total;
+    for (let k = 1; k < rows; k++) {
+      if (bins[k].total > maxBinVol) {
+        maxBinVol = bins[k].total;
+        pocIdx = k;
+      }
+    }
+
+    // Standard dual-bin outward expansion from POC for Value Area
+    const targetVa = totalVol * (vaPct / 100);
+    let vaLo = pocIdx;
+    let vaHi = pocIdx;
+    let accVol = bins[pocIdx].total;
+    while (accVol < targetVa && (vaLo > 0 || vaHi < rows - 1)) {
+      const belowVol = vaLo > 0 ? bins[vaLo - 1].total : -1;
+      const aboveVol = vaHi < rows - 1 ? bins[vaHi + 1].total : -1;
+      if (aboveVol >= belowVol && vaHi < rows - 1) {
+        vaHi++;
+        accVol += bins[vaHi].total;
+      } else if (vaLo > 0) {
+        vaLo--;
+        accVol += bins[vaLo].total;
+      } else {
+        break;
+      }
+    }
+
+    return {
+      bins,
+      maxBinVol,
+      totalVol,
+      pocIdx,
+      pocPrice: bins[pocIdx].mid,
+      vaLo,
+      vaHi,
+      vahPrice: bins[vaHi].high,
+      valPrice: bins[vaLo].low,
+      sIdx,
+      eIdx,
+    };
+  }
+
   window.TerminalChart = TerminalChart;
   window.formatPrice = formatPrice;
   window.computeSupertrend = computeSupertrend;
   window.computeVwap = computeVwap;
+  window.computeVolumeProfile = computeVolumeProfile;
 })();

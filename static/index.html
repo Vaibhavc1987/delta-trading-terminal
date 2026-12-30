@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20261230c" />
+  <link rel="stylesheet" href="/styles.css?v=20261230d" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -2449,6 +2449,7 @@
           <button type="button" class="ind-tab active" data-ind-tab="ma">MOVING AVERAGES <span class="ind-tab-cnt" id="indTabCntMa">0</span></button>
           <button type="button" class="ind-tab" data-ind-tab="supertrend">SUPERTREND <span class="ind-tab-cnt" id="indTabCntSt">0</span></button>
           <button type="button" class="ind-tab" data-ind-tab="vwap">VWAP <span class="ind-tab-cnt" id="indTabCntVwap">0</span></button>
+          <button type="button" class="ind-tab" data-ind-tab="vp">VOLUME PROFILE <span class="ind-tab-cnt" id="indTabCntVp">0</span></button>
         </div>
 
         <div id="indPaneMa">
@@ -2633,6 +2634,59 @@
           </div>
         </div>
 
+        <div id="indPaneVp" class="hidden">
+          <div class="vp-add-grid">
+            <div class="ma-field">
+              <label for="vpNewScope">SCOPE</label>
+              <select id="vpNewScope" aria-label="Volume Profile scope">
+                <option value="visible" selected>Visible Range (VRVP)</option>
+                <option value="session_ist">BTC 5:30 PM IST</option>
+                <option value="session_utc">Daily (UTC)</option>
+                <option value="all">Full Chart</option>
+              </select>
+            </div>
+            <div class="ma-field">
+              <label for="vpNewRows">ROWS</label>
+              <input type="number" id="vpNewRows" value="36" min="12" max="120" step="2" aria-label="Volume Profile price bins" />
+            </div>
+            <div class="ma-field">
+              <label for="vpNewVaPct">VA %</label>
+              <input type="number" id="vpNewVaPct" value="70" min="50" max="90" step="5" aria-label="Value Area percentage" />
+            </div>
+            <div class="ma-field">
+              <label for="vpNewWidthPct">WIDTH %</label>
+              <input type="number" id="vpNewWidthPct" value="24" min="10" max="45" step="2" aria-label="Histogram max width percent" />
+            </div>
+            <div class="ma-field">
+              <label for="vpNewSide">SIDE</label>
+              <select id="vpNewSide" aria-label="Volume Profile side">
+                <option value="right" selected>Right</option>
+                <option value="left">Left</option>
+              </select>
+            </div>
+            <div class="ma-field ma-field-color">
+              <label for="vpNewPocColor">POC</label>
+              <input type="color" id="vpNewPocColor" class="qc-color-input" value="#f59e0b" aria-label="POC line color" />
+            </div>
+            <button type="button" class="opt-ctrl-btn start ma-add-btn" id="btnAddVp">+ ADD</button>
+          </div>
+
+          <div class="ma-presets-row">
+            <span class="ma-presets-lbl">QUICK ADD:</span>
+            <button type="button" class="ma-preset-chip" data-vp-preset="visible:36:70:right">+ VRVP (Visible · 36)</button>
+            <button type="button" class="ma-preset-chip" data-vp-preset="session_ist:36:70:right">+ BTC 5:30 PM IST</button>
+            <button type="button" class="ma-preset-chip" data-vp-preset="session_utc:36:70:right">+ Daily UTC</button>
+            <button type="button" class="ma-preset-chip" data-vp-preset="all:48:70:left">+ Full Chart (Left)</button>
+          </div>
+
+          <div class="ma-list-wrap">
+            <div class="ma-list-hdr">ACTIVE VOLUME PROFILES</div>
+            <div class="ma-list" id="vpActiveList">
+              <div class="ma-empty">No Volume Profile added yet. Click a quick preset above to plot VRVP, POC &amp; Value Area.</div>
+            </div>
+          </div>
+        </div>
+
         <div class="modal-ftr ma-modal-ftr">
           <span class="ma-count-note" id="maCountNote">0 active indicators</span>
           <div style="display:flex; gap:8px;">
@@ -2665,7 +2719,7 @@
     </div>
   </div>
 
-  <script src="/chart.js?v=20261230c"></script>
-  <script src="/app.js?v=20261230c"></script>
+  <script src="/chart.js?v=20261230d"></script>
+  <script src="/app.js?v=20261230d"></script>
 </body>
 </html>
