@@ -2193,7 +2193,15 @@ class OptionsSpreadStrategyManager:
             }
 
         q = self.last_quotes or {}
-        live_comb = float(q.get("combined_exit_px") or q.get("combined_mark_px") or 0.0)
+        if cfg.is_multi_leg:
+            if q.get("combined_exit_px") is not None:
+                live_comb = float(q["combined_exit_px"])
+            elif q.get("combined_mark_px") is not None:
+                live_comb = float(q["combined_mark_px"])
+            else:
+                live_comb = 0.0
+        else:
+            live_comb = float(q.get("combined_exit_px") or q.get("combined_mark_px") or 0.0)
         cv = cfg.contract_value
         cost_div = self._cost_divisor(cfg)
 
@@ -2427,8 +2435,8 @@ class OptionsSpreadStrategyManager:
             "avg_combined_entry": round(avg_entry, 4),
             "live_combined_px": round(live_comb, 4),
             "price_source": cfg.price_source,
-            "entry_px_basis": "LTP" if cfg.price_source == "ltp" else ("ASK" if cfg.side == "buy" else "BID"),
-            "exit_px_basis": "LTP" if cfg.price_source == "ltp" else ("BID" if cfg.side == "buy" else "ASK"),
+            "entry_px_basis": "LTP" if cfg.price_source == "ltp" else ("BID/ASK" if cfg.is_multi_leg else ("ASK" if cfg.side == "buy" else "BID")),
+            "exit_px_basis": "LTP" if cfg.price_source == "ltp" else ("BID/ASK" if cfg.is_multi_leg else ("BID" if cfg.side == "buy" else "ASK")),
             "total_entry_cost": round(eff_cost_basis, 4),
             "total_margin_usd": round(total_margin_usd, 4),
             "margin_roe_pct": margin_roe_pct,

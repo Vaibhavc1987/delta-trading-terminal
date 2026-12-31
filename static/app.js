@@ -9274,53 +9274,117 @@
 
     // Dynamic live quote push into #optSpecCard when selected legs & direction match active strategy
     if (cfg && q.ok) {
+      const cfgIsMulti = optIsMultiLeg(cfg.strategy_type);
       const selC = document.getElementById("optCallSelect")?.value || state.opt.callSymbol;
       const selP = document.getElementById("optPutSelect")?.value || state.opt.putSymbol;
-      const matchC = cfgIsFut || !cfgHasC || selC === cfg.call_symbol;
-      const matchP = cfgIsFut || !cfgHasP || selP === cfg.put_symbol;
-      if (state.opt.strategyType === cfg.strategy_type && matchC && matchP && state.opt.side === cfg.side) {
-        const elFutPx = document.getElementById("optSpecFutPx");
-        const elCallPx = document.getElementById("optSpecCallPx");
-        const elPutPx = document.getElementById("optSpecPutPx");
-        const elCombLbl = document.getElementById("optSpecCombLbl");
-        const elComb = document.getElementById("optSpecCombPx");
-        const elCost = document.getElementById("optSpecLotCost");
-        const elSpot = document.getElementById("optSpotVal");
-        const ps = cfg.price_source === "ltp" ? "ltp" : "bid_ask";
-        const entTag = ps === "ltp" ? "LTP" : cfg.side === "buy" ? "ASK" : "BID";
-        const extTag = ps === "ltp" ? "LTP" : cfg.side === "buy" ? "BID" : "ASK";
-        const legMult = optLegCount(cfg.strategy_type);
-        if (cfgIsFut && elFutPx) {
-          const fr = q.funding_rate !== undefined && q.funding_rate !== null ? ` · F:${(Number(q.funding_rate) * 100).toFixed(4)}%` : "";
-          elFutPx.textContent = `B:${fmtPx(q.future_bid)} / A:${fmtPx(q.future_ask)} / LTP:${fmtPx(q.future_ltp || q.future_mark)}${fr}`;
-        }
-        if (cfgHasC && elCallPx) elCallPx.textContent = `B:${fmtPx(q.call_bid)} / A:${fmtPx(q.call_ask)} / LTP:${fmtPx(q.call_ltp || q.call_mark)}`;
-        if (cfgHasP && elPutPx) elPutPx.textContent = `B:${fmtPx(q.put_bid)} / A:${fmtPx(q.put_ask)} / LTP:${fmtPx(q.put_ltp || q.put_mark)}`;
-        if (elCombLbl) {
-          elCombLbl.textContent = ps === "ltp" ? (cfgIsFut ? "PRICE (LTP)" : cfgIs1L ? "PREMIUM (LTP)" : "SPREAD (LTP)") : `ENTRY (${entTag}) / EXIT (${extTag})`;
-        }
-        if (elComb && q.combined_entry_px > 0) {
-          elComb.textContent =
-            ps === "ltp"
-              ? `$${Number(q.combined_entry_px).toFixed(2)}`
-              : `$${Number(q.combined_entry_px).toFixed(2)} / $${Number(q.combined_exit_px || q.combined_entry_px).toFixed(2)}`;
-        }
-        if (elCost && q.combined_entry_px > 0) {
-          const cv = Number(cfg.contract_value || 0.001);
-          const effLev = cfgIsFut || cfg.side === "sell" ? Math.max(1, Number(state.opt.leverage || cfg.leverage || 100)) : 1;
-          const lotC = cfgIsFut
-            ? (Number(q.combined_entry_px) * cv) / effLev
-            : cfg.side === "sell"
-            ? Math.max(Number(q.combined_entry_px) * cv, (legMult * Number(q.spot_price || 0) * cv) / effLev + Number(q.combined_entry_px) * cv)
-            : Number(q.combined_entry_px) * cv;
-          elCost.textContent = `$${lotC.toFixed(4)}`;
-          const elCostLbl = document.getElementById("optSpecLotCostLbl");
-          if (elCostLbl) {
-            elCostLbl.textContent = cfgIsFut || cfg.side === "sell" ? `1 LOT MARGIN (${effLev}x)` : "1 LOT COST";
+      const fmtSignedComb = (v) => {
+        const n = Number(v || 0);
+        return `${n >= 0 ? "+" : "-"}$${Math.abs(n).toFixed(2)}`;
+      };
+      const elCombLbl = document.getElementById("optSpecCombLbl");
+      const elComb = document.getElementById("optSpecCombPx");
+      const elCost = document.getElementById("optSpecLotCost");
+      const elCostLbl = document.getElementById("optSpecLotCostLbl");
+      const elSpot = document.getElementById("optSpotVal");
+      const ps = cfg.price_source === "ltp" ? "ltp" : "bid_ask";
+
+      if (cfgIsMulti && state.opt.strategyType === cfg.strategy_type && state.opt.side === cfg.side && Array.isArray(q.legs) && q.legs.length >= 2) {
+        const selLegs = Array.isArray(state.opt.multiLegs) ? state.opt.multiLegs : [];
+        const legsMatch =
+          selLegs.length === 0 ||
+          (selLegs.length === q.legs.length &&
+            selLegs.every((sl, i) => String(sl.symbol || "").toUpperCase() === String(q.legs[i]?.symbol || "").toUpperCase()));
+        if (legsMatch) {
+          const mlBox = document.getElementById("optSpecMultiLegs");
+          if (mlBox) {
+            mlBox.innerHTML = q.legs
+              .map((l) => {
+                const sideCls = l.side === "buy" ? "buy" : "sell";
+                const qTag = `${l.side === "buy" ? "+" : "-"}${l.qty_mult}`;
+                return `<div class="opt-spec-multileg-row">
+                  <span class="opt-leg-side-pill ${sideCls}">${qTag}</span>
+                  <strong>${l.symbol}</strong>
+                  <span class="opt-spec-px">B:${fmtPx(l.bid)} / A:${fmtPx(l.ask)} / LTP:${fmtPx(l.ltp || l.mark)}</span>
+                </div>`;
+              })
+              .join("");
+          }
+          if (elCombLbl) {
+            elCombLbl.textContent =
+              ps === "ltp"
+                ? cfg.side === "sell" ? "NET CREDIT (LTP)" : "NET DEBIT (LTP)"
+                : cfg.side === "sell" ? "NET CREDIT / EXIT" : "NET DEBIT / EXIT";
+          }
+          if (elComb) {
+            const entPx = Number(q.combined_entry_px ?? 0);
+            const extPx = Number(q.combined_exit_px ?? entPx);
+            elComb.textContent =
+              ps === "ltp"
+                ? fmtSignedComb(entPx)
+                : `${fmtSignedComb(entPx)} / ${fmtSignedComb(extPx)}`;
+          }
+          if (elCost) {
+            const cv = Number(cfg.contract_value || 0.001);
+            const spotPx = Number(q.spot_price || 0);
+            const effLev = Math.max(1, Number(state.opt.leverage || cfg.leverage || 100));
+            let mlCost = 0;
+            for (const l of q.legs) {
+              const qm = Math.max(1, Number(l.qty_mult || 1));
+              const ePx = Number(l.entry_px || 0);
+              if (l.side === "buy") {
+                mlCost += qm * ePx * cv;
+              } else {
+                mlCost += qm * ((spotPx * cv) / effLev + ePx * cv);
+              }
+            }
+            if (mlCost > 0) elCost.textContent = `$${mlCost.toFixed(4)}`;
+            if (elCostLbl) elCostLbl.textContent = `1 LOT MARGIN (${effLev}x)`;
+          }
+          if (elSpot && q.spot_price > 0) {
+            elSpot.textContent = `$${Number(q.spot_price).toLocaleString()}`;
           }
         }
-        if (elSpot && q.spot_price > 0) {
-          elSpot.textContent = `$${Number(q.spot_price).toLocaleString()}`;
+      } else if (!cfgIsMulti) {
+        const matchC = cfgIsFut || !cfgHasC || selC === cfg.call_symbol;
+        const matchP = cfgIsFut || !cfgHasP || selP === cfg.put_symbol;
+        if (state.opt.strategyType === cfg.strategy_type && matchC && matchP && state.opt.side === cfg.side) {
+          const elFutPx = document.getElementById("optSpecFutPx");
+          const elCallPx = document.getElementById("optSpecCallPx");
+          const elPutPx = document.getElementById("optSpecPutPx");
+          const entTag = ps === "ltp" ? "LTP" : cfg.side === "buy" ? "ASK" : "BID";
+          const extTag = ps === "ltp" ? "LTP" : cfg.side === "buy" ? "BID" : "ASK";
+          const legMult = optLegCount(cfg.strategy_type);
+          if (cfgIsFut && elFutPx) {
+            const fr = q.funding_rate !== undefined && q.funding_rate !== null ? ` · F:${(Number(q.funding_rate) * 100).toFixed(4)}%` : "";
+            elFutPx.textContent = `B:${fmtPx(q.future_bid)} / A:${fmtPx(q.future_ask)} / LTP:${fmtPx(q.future_ltp || q.future_mark)}${fr}`;
+          }
+          if (cfgHasC && elCallPx) elCallPx.textContent = `B:${fmtPx(q.call_bid)} / A:${fmtPx(q.call_ask)} / LTP:${fmtPx(q.call_ltp || q.call_mark)}`;
+          if (cfgHasP && elPutPx) elPutPx.textContent = `B:${fmtPx(q.put_bid)} / A:${fmtPx(q.put_ask)} / LTP:${fmtPx(q.put_ltp || q.put_mark)}`;
+          if (elCombLbl) {
+            elCombLbl.textContent = ps === "ltp" ? (cfgIsFut ? "PRICE (LTP)" : cfgIs1L ? "PREMIUM (LTP)" : "SPREAD (LTP)") : `ENTRY (${entTag}) / EXIT (${extTag})`;
+          }
+          if (elComb && q.combined_entry_px > 0) {
+            elComb.textContent =
+              ps === "ltp"
+                ? `$${Number(q.combined_entry_px).toFixed(2)}`
+                : `$${Number(q.combined_entry_px).toFixed(2)} / $${Number(q.combined_exit_px || q.combined_entry_px).toFixed(2)}`;
+          }
+          if (elCost && q.combined_entry_px > 0) {
+            const cv = Number(cfg.contract_value || 0.001);
+            const effLev = cfgIsFut || cfg.side === "sell" ? Math.max(1, Number(state.opt.leverage || cfg.leverage || 100)) : 1;
+            const lotC = cfgIsFut
+              ? (Number(q.combined_entry_px) * cv) / effLev
+              : cfg.side === "sell"
+              ? Math.max(Number(q.combined_entry_px) * cv, (legMult * Number(q.spot_price || 0) * cv) / effLev + Number(q.combined_entry_px) * cv)
+              : Number(q.combined_entry_px) * cv;
+            elCost.textContent = `$${lotC.toFixed(4)}`;
+            if (elCostLbl) {
+              elCostLbl.textContent = cfgIsFut || cfg.side === "sell" ? `1 LOT MARGIN (${effLev}x)` : "1 LOT COST";
+            }
+          }
+          if (elSpot && q.spot_price > 0) {
+            elSpot.textContent = `$${Number(q.spot_price).toLocaleString()}`;
+          }
         }
       }
     }
@@ -9475,8 +9539,11 @@
     setKpi("optKpiLots", totalLots > 0 ? totalLots.toLocaleString() : "0");
     const effPs = cfg?.price_source || state.opt.priceSource || "bid_ask";
     const effSide = cfg?.side || state.opt.side || "buy";
-    const exitBasis = m.exit_px_basis || (effPs === "ltp" ? "LTP" : effSide === "buy" ? "BID" : "ASK");
-    const entryBasis = m.entry_px_basis || (effPs === "ltp" ? "LTP" : effSide === "buy" ? "ASK" : "BID");
+    const kpi1L = cfg ? optIsSingleLeg(cfg.strategy_type) : optIsSingleLeg(state.opt.strategyType);
+    const kpiFut = cfg ? optIsFuture(cfg.strategy_type) : optIsFuture(state.opt.strategyType);
+    const kpiMulti = cfg ? optIsMultiLeg(cfg.strategy_type) : optIsMultiLeg(state.opt.strategyType);
+    const exitBasis = effPs === "ltp" ? "LTP" : kpiMulti ? "BID/ASK" : (m.exit_px_basis || (effSide === "buy" ? "BID" : "ASK"));
+    const entryBasis = effPs === "ltp" ? "LTP" : kpiMulti ? "BID/ASK" : (m.entry_px_basis || (effSide === "buy" ? "ASK" : "BID"));
     const liveLblEl = document.getElementById("optKpiLiveCombLbl");
     const nextLblEl = document.getElementById("optKpiNextTrigLbl");
     const avgEntLblEl = document.getElementById("optKpiAvgEntLbl");
@@ -9484,8 +9551,6 @@
     const pnlLblEl = document.getElementById("optKpiPnlLbl");
     const tgtLblEl = document.getElementById("optKpiTargetLbl");
     const slLblEl = document.getElementById("optKpiSlLbl");
-    const kpi1L = cfg ? optIsSingleLeg(cfg.strategy_type) : optIsSingleLeg(state.opt.strategyType);
-    const kpiFut = cfg ? optIsFuture(cfg.strategy_type) : optIsFuture(state.opt.strategyType);
     if (liveLblEl) liveLblEl.textContent = kpi1L ? `LIVE (${exitBasis})` : `LIVE COMB (${exitBasis})`;
     if (nextLblEl) nextLblEl.textContent = `NEXT LADDER (${entryBasis})`;
     if (avgEntLblEl) avgEntLblEl.textContent = kpi1L ? "AVG ENTRY" : "AVG COMB ENTRY";
@@ -9494,8 +9559,19 @@
     if (tgtLblEl) tgtLblEl.textContent = kpi1L ? "TARGET PX" : "TARGET SPREAD";
     if (slLblEl) slLblEl.textContent = kpi1L ? "SL PX" : "SL SPREAD";
 
-    setKpi("optKpiAvgEnt", m.avg_combined_entry > 0 ? `$${Number(m.avg_combined_entry).toFixed(2)}` : "--");
-    setKpi("optKpiLiveComb", m.live_combined_px > 0 ? `$${Number(m.live_combined_px).toFixed(2)}` : "--", "amber");
+    const fmtKpiPx = (val, signed) => {
+      const n = Number(val);
+      if (!isFinite(n)) return "--";
+      if (!signed) return `$${n.toFixed(2)}`;
+      if (Math.abs(n) < 0.005) return "$0.00";
+      return `${n > 0 ? "+" : "-"}$${Math.abs(n).toFixed(2)}`;
+    };
+    const hasAvgEnt = kpiMulti ? (totalLots > 0 && m.avg_combined_entry !== null && m.avg_combined_entry !== undefined) : Number(m.avg_combined_entry) > 0;
+    const hasLiveComb = kpiMulti
+      ? ((totalLots > 0 || q.ok) && m.live_combined_px !== null && m.live_combined_px !== undefined && isFinite(Number(m.live_combined_px)))
+      : Number(m.live_combined_px) > 0;
+    setKpi("optKpiAvgEnt", hasAvgEnt ? fmtKpiPx(m.avg_combined_entry, kpiMulti && Number(m.avg_combined_entry) <= 0) : "--");
+    setKpi("optKpiLiveComb", hasLiveComb ? fmtKpiPx(m.live_combined_px, kpiMulti && Number(m.live_combined_px) <= 0) : "--", "amber");
     if (totalLots > 0) {
       const tpTag = cfg && cfg.tp_value > 0 ? (cfg.tp_mode === "pct" ? ` (+${cfg.tp_value}%)` : ` (+$${cfg.tp_value})`) : "";
       const slTag = cfg && cfg.sl_value > 0 ? (cfg.sl_mode === "pct" ? ` (-${cfg.sl_value}%)` : ` (-$${cfg.sl_value})`) : "";
