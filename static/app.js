@@ -6517,8 +6517,9 @@
       document.getElementById(id)?.addEventListener("input", () => updateRunEditModalPreview());
       document.getElementById(id)?.addEventListener("change", () => updateRunEditModalPreview());
     });
-    document.getElementById("btnOptAnalytics")?.addEventListener("click", () => openOptionsAnalyticsModal());
-    document.getElementById("btnOptAnalyticsInline")?.addEventListener("click", () => openOptionsAnalyticsModal());
+    document.getElementById("btnOptAnalytics")?.addEventListener("click", () => openOptionsAnalyticsModal("active"));
+    document.getElementById("btnOptAnalyticsInline")?.addEventListener("click", () => openOptionsAnalyticsModal("active"));
+    document.getElementById("btnOptAnalyticsPreview")?.addEventListener("click", () => openOptionsAnalyticsModal("preview"));
     document.getElementById("optAnalyticsTabs")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-an-tab]");
       if (!btn) return;
@@ -7311,7 +7312,7 @@
     const cfg = snap?.config || null;
     const q = snap?.quotes || {};
     const totalLots = Number(m.total_lots || 0);
-    const isActive = !!(cfg && (snap?.running || totalLots > 0));
+    const isActive = state.opt.analyticsMode !== "preview" && !!(cfg && (snap?.running || totalLots > 0));
 
     if (isActive) {
       const st = cfg.strategy_type || "straddle";
@@ -7616,7 +7617,8 @@
     }
   }
 
-  function openOptionsAnalyticsModal() {
+  function openOptionsAnalyticsModal(mode = "active") {
+    state.opt.analyticsMode = mode === "preview" ? "preview" : "active";
     openModal("modalOptAnalytics");
     setOptionsAnalyticsTab(state.opt.analyticsTab || "pnl");
     renderOptionsAnalyticsModal();
