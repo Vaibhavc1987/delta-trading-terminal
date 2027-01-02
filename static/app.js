@@ -7361,8 +7361,8 @@
       if (isMulti) {
         const cv = Number(cfg.contract_value || 0.001);
         const defaultLots = Math.max(1, totalLots);
-        const lots = resolveEffectiveLots(defaultLots);
-        const lotRatio = lots / defaultLots;
+        const lots = defaultLots;
+        const lotRatio = 1;
         const avgEntry = Number(m.avg_combined_entry || q.combined_entry_px || 0);
         const spot = Number(q.spot_price || state.opt.chain?.spot_price || cfg.legs[0]?.strike || 0);
         const trs = Array.isArray(m.tranches) ? m.tranches : [];
@@ -7459,8 +7459,8 @@
       const putStrike = hasPut ? Number(cfg.put_strike || parseStrikeFromSymbol(cfg.put_symbol) || 0) : 0;
       const cv = Number(cfg.contract_value || 0.001);
       const defaultLots = Math.max(1, totalLots);
-      const lots = resolveEffectiveLots(defaultLots);
-      const lotRatio = lots / defaultLots;
+      const lots = defaultLots;
+      const lotRatio = 1;
       const avgEntry = Number(m.avg_combined_entry || q.combined_entry_px || 0);
       const spot = Number(q.spot_price || state.opt.chain?.spot_price || (isFuture ? avgEntry : (callStrike || putStrike || 0)));
       const cg = q.call_greeks || {};
@@ -7741,6 +7741,11 @@
   }
 
   function syncOptionsAnalyticsSizingBar(model) {
+    const bar = document.getElementById("optAnSizingBar");
+    if (bar) {
+      bar.classList.toggle("hidden", !model.isPreview);
+    }
+    if (!model.isPreview) return;
     const inp = document.getElementById("optAnLotsMult");
     if (inp && document.activeElement !== inp) {
       inp.value = String(model.lots);
