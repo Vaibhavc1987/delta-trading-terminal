@@ -3308,6 +3308,60 @@ body.chain-view-active #symbolSearchWrap {
 .oc-sd-days-inp:focus {
   border-color: #38bdf8;
 }
+.oc-sd-auto-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: #0a1019;
+  color: #94a3b8;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.oc-sd-auto-btn:hover {
+  color: #f8fafc;
+  border-color: #38bdf8;
+}
+.oc-sd-auto-btn.active {
+  background: #38bdf8;
+  border-color: #38bdf8;
+  color: #05111b;
+}
+.oc-sd-dte-inp {
+  width: 54px;
+  height: 22px;
+  padding: 0 5px;
+  background: #0a1019;
+  color: #38bdf8;
+  border: 1px solid var(--border-bright);
+  border-radius: 3px;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  outline: none;
+}
+.oc-sd-dte-inp.is-custom {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.55);
+}
+.oc-sd-dte-inp:focus {
+  border-color: #38bdf8;
+}
+.oc-sd-unit {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 9.5px;
+  color: var(--txt-dim);
+  margin-left: -2px;
+}
+.oc-sd-hist-sel {
+  height: 22px;
+  padding: 0 5px;
+  font-size: 9.5px;
+}
 .oc-sd-readouts {
   display: flex;
   align-items: center;

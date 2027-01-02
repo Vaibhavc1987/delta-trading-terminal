@@ -138,6 +138,11 @@ def run_tests() -> None:
     # sqrt(DTE) scaling: 96h (4 days) should be exactly 2x 24h (1 day)
     sd_4d = compute_sd_bands(daily_candles, spot=50000.0, dte_hours=96.0, lookback_days=14)
     assert abs(sd_4d["expiry_sd_pct"] - 2.0 * sd14["expiry_sd_pct"]) < 0.01
+    # Custom DTE override scales expiry SD independently of selected expiry DTE
+    sd_custom = compute_sd_bands(daily_candles, spot=50000.0, dte_hours=24.0, lookback_days=14, custom_dte_days=4.0)
+    assert sd_custom is not None and sd_custom["dte_is_custom"] is True
+    assert abs(sd_custom["expiry_sd_pct"] - 2.0 * sd14["expiry_sd_pct"]) < 0.01
+    assert sd14["dte_is_custom"] is False
     # 10-day lookback uses last 10 returns
     sd10 = compute_sd_bands(daily_candles, spot=50000.0, dte_hours=24.0, lookback_days=10)
     assert sd10["actual_days"] == 10

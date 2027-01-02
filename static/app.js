@@ -11962,6 +11962,7 @@
     openInfoKey: "",
     sdDays: _loadOcNumPref("delta_oc_sd_days", 14, 2, 150),
     sdMult: _loadOcNumPref("delta_oc_sd_mult", 1, 1, 3),
+    sdCustomDte: null, // null = EXP AUTO (follows selected expiry DTE); positive number = custom override
     dailyCandlesCache: {}, // { [underlying]: { ts, candles, inflight } }
     sdComputed: null,
     chartHover: { oi: null, smile: null, term: null },
@@ -12005,7 +12006,7 @@
   const OC_INFO_DOCS = {
     sd_bands: {
       title: "STANDARD DEVIATION BANDS (HISTORICAL HV)",
-      body: "Computed from sample standard deviation (σ) of historical daily log returns over the selected lookback days, scaled to expiry time via √(DTE hours ÷ 24), then multiplied by 1σ (68.3%), 2σ (95.4%), or 3σ (99.7%). Comparing Realized HV against ATM IV shows whether options are pricing rich or cheap.",
+      body: "Uses sample standard deviation (σ) of historical daily log returns over the selected HIST window (2–150 days), scaled to time via √DTE. DTE defaults automatically to the selected expiry (EXP AUTO) — type any custom days-to-expiry to override. Comparing Realized HV against ATM IV shows whether options are pricing rich or cheap.",
       view: (d) => {
         const sd = _ocState.sdComputed;
         const iv = (d?.summary || {}).atm_iv_pct;
@@ -12329,6 +12330,7 @@
         if (!b) return;
         _ocState.underlying = b.dataset.ocU;
         _ocState.settlementTime = "";
+        _ocState.sdCustomDte = null;
         _ocState.selected = null;
         _ocState.needsCenterScroll = true;
         document.querySelectorAll("[data-oc-u]").forEach((x) => x.classList.toggle("active", x === b));
@@ -12339,6 +12341,7 @@
         if (!b) return;
         _ocState.expiryBucket = b.dataset.ocB;
         _ocState.settlementTime = "";
+        _ocState.sdCustomDte = null;
         _ocState.selected = null;
         _ocState.needsCenterScroll = true;
         document.querySelectorAll("[data-oc-b]").forEach((x) => x.classList.toggle("active", x === b));
@@ -12346,6 +12349,7 @@
       });
       document.getElementById("ocExpirySelect")?.addEventListener("change", (e) => {
         _ocState.settlementTime = e.target.value;
+        _ocState.sdCustomDte = null;
         _ocState.selected = null;
         _ocState.needsCenterScroll = true;
         loadChainDashboard(false);
@@ -12391,10 +12395,50 @@
           refreshOpenOcInfoLive();
         }
       };
-      document.getElementById("ocSdDaysPresets")?.addEventListener("click", (e) => {
-        const b = e.target.closest("[data-oc-sdd]");
-        if (!b) return;
-        applyOcSdDays(Number(b.dataset.ocSdd), true);
+      document.getElementById("btnOcSdDteAuto")?.addEventListener("click", () => {
+        _ocState.sdCustomDte = null;
+        if (_ocState.data) {
+          renderOcSdBands(_ocState.data);
+          renderChainTable(_ocState.data);
+          refreshOpenOcInfoLive();
+        }
+      });
+      document.getElementById("ocSdDteInput")?.addEventListener("input", (e) => {
+        const raw = String(e.target.value || "").trim();
+        if (!raw) return;
+        const n = Number(raw);
+        if (isFinite(n) && n > 0) {
+          _ocState.sdCustomDte = Math.max(1 / 24, Math.min(365, n));
+          if (_ocState.data) {
+            renderOcSdBands(_ocState.data);
+            renderChainTable(_ocState.data);
+            refreshOpenOcInfoLive();
+          }
+        }
+      });
+      document.getElementById("ocSdDteInput")?.addEventListener("change", (e) => {
+        const raw = String(e.target.value || "").trim();
+        const n = Number(raw);
+        if (!raw || !isFinite(n) || n <= 0) {
+          _ocState.sdCustomDte = null;
+        } else {
+          _ocState.sdCustomDte = Math.max(1 / 24, Math.min(365, n));
+        }
+        if (_ocState.data) {
+          renderOcSdBands(_ocState.data);
+          renderChainTable(_ocState.data);
+          refreshOpenOcInfoLive();
+        }
+      });
+      document.getElementById("ocSdHistSelect")?.addEventListener("change", (e) => {
+        const v = String(e.target.value || "");
+        if (v === "custom") {
+          const inp = document.getElementById("ocSdDaysInput");
+          inp?.focus();
+          inp?.select();
+          return;
+        }
+        applyOcSdDays(Number(v), true);
       });
       document.getElementById("ocSdDaysInput")?.addEventListener("input", (e) => {
         const n = Number(e.target.value);
@@ -12533,7 +12577,7 @@
     }
   }
 
-  function computeOcSdBands(candles, spot, dteHours, lookbackDays) {
+  function computeOcSdBands(candles, spot, dteHours, lookbackDays, customDteDays = null) {
     if (!Array.isArray(candles) || !candles.length || !(spot > 0)) return null;
     const reqDays = Math.max(2, Math.min(150, Math.round(Number(lookbackDays) || 14)));
     const closes = candles
@@ -12552,7 +12596,10 @@
     const variance = rets.reduce((a, r) => a + (r - mean) * (r - mean), 0) / (n - 1);
     const dailySd = Math.sqrt(Math.max(0, variance));
     const annualHvPct = dailySd * Math.sqrt(365) * 100;
-    const dteDays = Math.max(Number(dteHours || 0) / 24, 1 / 24);
+    const isCustom = customDteDays !== null && isFinite(Number(customDteDays)) && Number(customDteDays) > 0;
+    const dteDays = isCustom
+      ? Math.max(1 / 24, Math.min(365, Number(customDteDays)))
+      : Math.max(Number(dteHours || 0) / 24, 1 / 24);
     const expirySd = dailySd * Math.sqrt(dteDays);
     const levels = {};
     for (const k of [1, 2, 3]) {
@@ -12573,6 +12620,7 @@
       actual_days: n,
       dte_hours: Number(Number(dteHours || 0).toFixed(2)),
       dte_days: Number(dteDays.toFixed(4)),
+      dte_is_custom: isCustom,
       daily_sd_pct: Number((dailySd * 100).toFixed(3)),
       expiry_sd_pct: Number((expirySd * 100).toFixed(3)),
       annual_hv_pct: Number(annualHvPct.toFixed(2)),
@@ -12613,9 +12661,13 @@
   function renderOcSdBands(data) {
     const days = _ocState.sdDays;
     const mult = _ocState.sdMult;
-    document.querySelectorAll("#ocSdDaysPresets [data-oc-sdd]").forEach((btn) => {
-      btn.classList.toggle("active", Number(btn.dataset.ocSdd) === days);
-    });
+    const customDte = _ocState.sdCustomDte;
+    const isCustomDte = customDte !== null && isFinite(Number(customDte)) && Number(customDte) > 0;
+    const histSel = document.getElementById("ocSdHistSelect");
+    if (histSel && document.activeElement !== histSel) {
+      const presets = ["7", "10", "14", "20", "30", "60", "90"];
+      histSel.value = presets.includes(String(days)) ? String(days) : "custom";
+    }
     const daysInp = document.getElementById("ocSdDaysInput");
     if (daysInp && document.activeElement !== daysInp) {
       daysInp.value = String(days);
@@ -12623,6 +12675,8 @@
     document.querySelectorAll("#ocSdMultGroup [data-oc-sdm]").forEach((btn) => {
       btn.classList.toggle("active", Number(btn.dataset.ocSdm) === mult);
     });
+    const autoBtn = document.getElementById("btnOcSdDteAuto");
+    if (autoBtn) autoBtn.classList.toggle("active", !isCustomDte);
 
     const lblL = document.getElementById("ocSdLowerLbl");
     const valL = document.getElementById("ocSdLowerVal");
@@ -12637,10 +12691,21 @@
     const s = data?.summary || {};
     const spot = Number(s.spot_price || 0);
     const dteHours = Number((data?.selected_expiry || {}).dte_hours || 0);
+    const activeDteDays = isCustomDte
+      ? Math.max(1 / 24, Math.min(365, Number(customDte)))
+      : Math.max(dteHours / 24, 1 / 24);
+    const dteInp = document.getElementById("ocSdDteInput");
+    if (dteInp) {
+      dteInp.classList.toggle("is-custom", isCustomDte);
+      if (document.activeElement !== dteInp) {
+        dteInp.value = activeDteDays < 2 ? activeDteDays.toFixed(2) : activeDteDays < 20 ? activeDteDays.toFixed(1) : activeDteDays.toFixed(1);
+      }
+    }
     const u = String(data?.underlying || _ocState.underlying || "BTC").toUpperCase();
 
     let sd = null;
     if (
+      !isCustomDte &&
       data?.sd_bands &&
       Number(data.sd_bands.lookback_days) === days &&
       Math.abs(Number(data.sd_bands.spot_price || 0) - spot) <= Math.max(1, spot * 0.002)
@@ -12649,7 +12714,7 @@
     } else {
       const cache = _ocState.dailyCandlesCache[u];
       if (cache?.candles?.length) {
-        sd = computeOcSdBands(cache.candles, spot, dteHours, days);
+        sd = computeOcSdBands(cache.candles, spot, dteHours, days, isCustomDte ? activeDteDays : null);
       } else {
         ensureOcDailyCandles(u, false);
       }
@@ -12684,9 +12749,13 @@
     if (valU) valU.textContent = fmtBandPx(lv.upper_band);
     if (pctU) pctU.textContent = `+${Number(lv.move_pct).toFixed(2)}% (+${fmtMoveUsd(lv.move_usd)})`;
     if (metaEl) {
-      const dteTxt = dteHours >= 48 ? `${(dteHours / 24).toFixed(1)}d` : `${dteHours.toFixed(1)}h`;
+      const dteTag = isCustomDte
+        ? `CUSTOM ${activeDteDays.toFixed(1)}d`
+        : dteHours >= 48
+        ? `EXP ${(dteHours / 24).toFixed(1)}d`
+        : `EXP ${dteHours.toFixed(1)}h`;
       const ivTag = s.atm_iv_pct != null ? ` · IV ${Number(s.atm_iv_pct).toFixed(1)}%` : "";
-      metaEl.textContent = `Daily σ ${Number(sd.daily_sd_pct).toFixed(2)}% (${sd.actual_days}d) · Exp σ ${Number(sd.expiry_sd_pct).toFixed(2)}% (${dteTxt}) · HV ${Number(sd.annual_hv_pct).toFixed(1)}%${ivTag}`;
+      metaEl.textContent = `Daily σ ${Number(sd.daily_sd_pct).toFixed(2)}% (${sd.actual_days}d) · Exp σ ${Number(sd.expiry_sd_pct).toFixed(2)}% (${dteTag}) · HV ${Number(sd.annual_hv_pct).toFixed(1)}%${ivTag}`;
     }
   }
 
@@ -12699,6 +12768,9 @@
       force: force ? "1" : "0",
       sd_days: String(_ocState.sdDays),
     });
+    if (_ocState.sdCustomDte !== null && isFinite(Number(_ocState.sdCustomDte)) && Number(_ocState.sdCustomDte) > 0) {
+      qs.set("sd_dte_days", String(_ocState.sdCustomDte));
+    }
     if (_ocState.settlementTime) {
       qs.set("settlement_time", _ocState.settlementTime);
     } else if (_ocState.expiryBucket) {

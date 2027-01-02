@@ -1992,6 +1992,15 @@ class TerminalHandler(BaseHTTPRequestHandler):
                 sd_days = max(2, min(150, int((qs.get("sd_days") or ["14"])[0])))
             except (TypeError, ValueError):
                 sd_days = 14
+            raw_dte = (qs.get("sd_dte_days") or [""])[0].strip()
+            custom_dte_days = None
+            if raw_dte:
+                try:
+                    dte_val = float(raw_dte)
+                    if dte_val > 0.0:
+                        custom_dte_days = max(1.0 / 24.0, min(365.0, dte_val))
+                except (TypeError, ValueError):
+                    custom_dte_days = None
             self._send_json(
                 build_options_dashboard(
                     STATE.delta,
@@ -2001,6 +2010,7 @@ class TerminalHandler(BaseHTTPRequestHandler):
                     force_refresh=force_flag,
                     max_age=0.9,
                     sd_days=sd_days,
+                    custom_dte_days=custom_dte_days,
                 )
             )
             return

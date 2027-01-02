@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20270102d" />
+  <link rel="stylesheet" href="/styles.css?v=20270102e" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -1578,15 +1578,24 @@
       <div class="oc-sd-controls">
         <span class="oc-sd-title">SD BANDS <button type="button" class="oc-info-btn" data-oc-info="sd_bands" title="Click for SD Bands formula &amp; vol view">i</button></span>
         <div class="oc-sd-group">
-          <span class="oc-sd-glbl">DAYS</span>
-          <div class="oc-pill-group" id="ocSdDaysPresets" role="group" aria-label="Historical daily lookback days">
-            <button type="button" class="oc-pill" data-oc-sdd="7">7D</button>
-            <button type="button" class="oc-pill" data-oc-sdd="10">10D</button>
-            <button type="button" class="oc-pill active" data-oc-sdd="14">14D</button>
-            <button type="button" class="oc-pill" data-oc-sdd="20">20D</button>
-            <button type="button" class="oc-pill" data-oc-sdd="30">30D</button>
-          </div>
-          <input type="number" class="oc-sd-days-inp" id="ocSdDaysInput" min="2" max="150" step="1" value="14" title="Custom historical daily data points (2–150 days)" aria-label="SD lookback days" />
+          <span class="oc-sd-glbl">DTE</span>
+          <button type="button" class="oc-sd-auto-btn active" id="btnOcSdDteAuto" title="Default to exact Days to Expiry of the selected expiry contract">EXP AUTO</button>
+          <input type="number" class="oc-sd-dte-inp" id="ocSdDteInput" min="0.04" max="365" step="0.1" value="" placeholder="DTE" title="Days to expiry used for SD band scaling (defaults to selected expiry; enter custom days to override)" aria-label="Days to expiry" />
+          <span class="oc-sd-unit">d</span>
+        </div>
+        <div class="oc-sd-group">
+          <span class="oc-sd-glbl">HIST</span>
+          <select class="oc-select oc-sd-hist-sel" id="ocSdHistSelect" title="Historical daily candles used to compute Daily σ" aria-label="Historical daily lookback">
+            <option value="7">7D</option>
+            <option value="10">10D</option>
+            <option value="14" selected>14D</option>
+            <option value="20">20D</option>
+            <option value="30">30D</option>
+            <option value="60">60D</option>
+            <option value="90">90D</option>
+            <option value="custom">Custom</option>
+          </select>
+          <input type="number" class="oc-sd-days-inp" id="ocSdDaysInput" min="2" max="150" step="1" value="14" title="Historical daily data points (2–150 days)" aria-label="Historical daily data points" />
         </div>
         <div class="oc-sd-group">
           <span class="oc-sd-glbl">SIGMA</span>
@@ -2833,7 +2842,7 @@
     </div>
   </div>
 
-  <script src="/chart.js?v=20270102d"></script>
-  <script src="/app.js?v=20270102d"></script>
+  <script src="/chart.js?v=20270102e"></script>
+  <script src="/app.js?v=20270102e"></script>
 </body>
 </html>

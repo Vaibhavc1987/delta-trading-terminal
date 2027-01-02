@@ -45,8 +45,9 @@ def compute_sd_bands(
     spot: float,
     dte_hours: float,
     lookback_days: int = 14,
+    custom_dte_days: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Compute historical daily log-return Standard Deviation Upper/Lower bands scaled to expiry DTE."""
+    """Compute historical daily log-return Standard Deviation Upper/Lower bands scaled to expiry DTE (or custom DTE override)."""
     if not candles or spot <= 0.0:
         return None
     req_days = max(2, min(150, int(lookback_days or 14)))
@@ -66,7 +67,12 @@ def compute_sd_bands(
     var = sum((r - mean_r) ** 2 for r in rets) / (n - 1)
     daily_sd = math.sqrt(max(0.0, var))
     annual_hv_pct = daily_sd * math.sqrt(365.0) * 100.0
-    dte_days = max(float(dte_hours or 0.0) / 24.0, 1.0 / 24.0)
+    if custom_dte_days is not None and float(custom_dte_days) > 0.0:
+        dte_days = max(1.0 / 24.0, min(365.0, float(custom_dte_days)))
+        dte_is_custom = True
+    else:
+        dte_days = max(float(dte_hours or 0.0) / 24.0, 1.0 / 24.0)
+        dte_is_custom = False
     expiry_sd = daily_sd * math.sqrt(dte_days)
     levels: Dict[str, Dict[str, Any]] = {}
     for k in (1, 2, 3):
@@ -86,6 +92,7 @@ def compute_sd_bands(
         "actual_days": n,
         "dte_hours": round(float(dte_hours or 0.0), 2),
         "dte_days": round(dte_days, 4),
+        "dte_is_custom": dte_is_custom,
         "daily_sd_pct": round(daily_sd * 100.0, 3),
         "expiry_sd_pct": round(expiry_sd * 100.0, 3),
         "annual_hv_pct": round(annual_hv_pct, 2),
@@ -334,6 +341,7 @@ def analyze_option_chain_payload(
     tickers: Optional[Dict[str, Dict[str, Any]]] = None,
     daily_candles: Optional[List[Dict[str, Any]]] = None,
     sd_days: int = 14,
+    custom_dte_days: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Pure computation layer (unit-testable without network)."""
     underlying = str(chain.get("underlying") or "BTC").upper()
@@ -492,6 +500,7 @@ def analyze_option_chain_payload(
         spot=spot,
         dte_hours=_f(sel_exp.get("dte_hours")),
         lookback_days=sd_days,
+        custom_dte_days=custom_dte_days,
     ) if daily_candles else None
 
     now_ist = datetime.datetime.fromtimestamp(time.time(), tz=IST_TZ).strftime("%d %b %H:%M:%S IST")
@@ -570,6 +579,7 @@ def build_options_dashboard(
     force_refresh: bool = False,
     max_age: float = 0.9,
     sd_days: int = 14,
+    custom_dte_days: Optional[float] = None,
 ) -> Dict[str, Any]:
     chain = delta_client.get_option_chain(
         underlying=underlying,
@@ -589,4 +599,5 @@ def build_options_dashboard(
         tickers=tickers,
         daily_candles=daily_candles,
         sd_days=sd_days,
+        custom_dte_days=custom_dte_days,
     )
