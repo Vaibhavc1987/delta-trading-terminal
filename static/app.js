@@ -254,6 +254,8 @@
       dualSessions: null,
       autoResumeNextSession: true,
       analyticsTab: "pnl",
+      analyticsMode: "active",
+      analyticsLotsMult: null,
       runEditPriceSource: "bid_ask",
       runEditCycleNo: null,
       sessionSlsTimer: null,
@@ -6520,6 +6522,38 @@
     document.getElementById("btnOptAnalytics")?.addEventListener("click", () => openOptionsAnalyticsModal("active"));
     document.getElementById("btnOptAnalyticsInline")?.addEventListener("click", () => openOptionsAnalyticsModal("active"));
     document.getElementById("btnOptAnalyticsPreview")?.addEventListener("click", () => openOptionsAnalyticsModal("preview"));
+    const applyAnalyticsLotsMult = (raw) => {
+      const n = Math.max(1, Math.min(10000, Math.round(Number(raw) || 1)));
+      state.opt.analyticsLotsMult = n;
+      renderOptionsAnalyticsModal();
+    };
+    document.getElementById("optAnLotsMult")?.addEventListener("input", (e) => {
+      const v = Number(e.target.value);
+      if (isFinite(v) && v >= 1) {
+        state.opt.analyticsLotsMult = Math.max(1, Math.min(10000, Math.round(v)));
+        renderOptionsAnalyticsModal();
+      }
+    });
+    document.getElementById("optAnLotsMult")?.addEventListener("change", (e) => {
+      applyAnalyticsLotsMult(e.target.value);
+    });
+    document.getElementById("btnOptAnLotsMinus")?.addEventListener("click", () => {
+      const cur = state.opt.analyticsLotsMult || state.opt.analyticsModel?.lots || 1;
+      applyAnalyticsLotsMult(cur - 1);
+    });
+    document.getElementById("btnOptAnLotsPlus")?.addEventListener("click", () => {
+      const cur = state.opt.analyticsLotsMult || state.opt.analyticsModel?.lots || 1;
+      applyAnalyticsLotsMult(cur + 1);
+    });
+    document.getElementById("btnOptAnLotsReset")?.addEventListener("click", () => {
+      state.opt.analyticsLotsMult = null;
+      renderOptionsAnalyticsModal();
+    });
+    document.getElementById("optAnLotsPresets")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-an-lots]");
+      if (!btn) return;
+      applyAnalyticsLotsMult(Number(btn.dataset.anLots));
+    });
     document.getElementById("optAnalyticsTabs")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-an-tab]");
       if (!btn) return;
@@ -7313,6 +7347,12 @@
     const q = snap?.quotes || {};
     const totalLots = Number(m.total_lots || 0);
     const isActive = state.opt.analyticsMode !== "preview" && !!(cfg && (snap?.running || totalLots > 0));
+    const availBalance = Number(state.opt.availBalance || state.balanceSummary?.available_balance || 0);
+    const resolveEffectiveLots = (defLots) => {
+      const custom = Number(state.opt.analyticsLotsMult);
+      if (isFinite(custom) && custom >= 1) return Math.max(1, Math.min(10000, Math.round(custom)));
+      return Math.max(1, Math.round(defLots || 1));
+    };
 
     if (isActive) {
       const st = cfg.strategy_type || "straddle";
@@ -7320,7 +7360,9 @@
       const isMulti = optIsMultiLeg(st) && Array.isArray(cfg.legs) && cfg.legs.length >= 2;
       if (isMulti) {
         const cv = Number(cfg.contract_value || 0.001);
-        const lots = Math.max(1, totalLots);
+        const defaultLots = Math.max(1, totalLots);
+        const lots = resolveEffectiveLots(defaultLots);
+        const lotRatio = lots / defaultLots;
         const avgEntry = Number(m.avg_combined_entry || q.combined_entry_px || 0);
         const spot = Number(q.spot_price || state.opt.chain?.spot_price || cfg.legs[0]?.strike || 0);
         const trs = Array.isArray(m.tranches) ? m.tranches : [];
@@ -7328,6 +7370,11 @@
         for (const lq of (q.legs || [])) qById[lq.id] = lq;
         const gById = {};
         for (const gl of (m.greeks?.legs || [])) gById[gl.id] = gl;
+        const lev = Math.max(1, Number(cfg.leverage || state.opt.leverage || 100));
+        const specTaker = Number(cfg.taker_commission_rate || state.opt.chain?.contract_spec?.taker_commission_rate || 0);
+        const takerRate = Math.max(specTaker, 0.00015) * 2;
+        let calcBaseMarginPerLot = 0;
+        let calcFeePerLot = 0;
         const mLegs = cfg.legs.map((l) => {
           const lq = qById[l.id] || {};
           const gl = gById[l.id] || lq.greeks || {};
@@ -7337,6 +7384,16 @@
             if (tl) { num += Number(t.lots || 0) * Number(tl.fill_px || 0); den += Number(t.lots || 0); }
           }
           const avgFill = den > 0 ? num / den : Number(lq.entry_px || 0);
+          const qm = Math.max(1, Number(l.qty_mult || 1));
+          if (l.side === "buy") {
+            calcBaseMarginPerLot += qm * avgFill * cv;
+          } else {
+            calcBaseMarginPerLot += qm * ((spot * cv) / lev + avgFill * cv);
+          }
+          if (avgFill > 0) {
+            const prem = avgFill * cv;
+            calcFeePerLot += qm * Math.min(takerRate * spot * cv, 0.2 * prem) * 1.18;
+          }
           return {
             id: l.id,
             role: l.role,
@@ -7344,14 +7401,19 @@
             symbol: l.symbol,
             strike: Number(l.strike || parseStrikeFromSymbol(l.symbol) || 0),
             side: l.side,
-            qty_mult: Math.max(1, Number(l.qty_mult || 1)),
+            qty_mult: qm,
             entryPx: avgFill,
             exitPx: Number(lq.exit_px || lq.mark || avgFill),
             markPx: Number(lq.mark || lq.ltp || avgFill),
             greeks: gl,
           };
         });
-        const lev = Math.max(1, Number(cfg.leverage || state.opt.leverage || 100));
+        const actualMarginBase = Number(m.total_margin_usd || m.total_entry_cost || 0);
+        const baseMarginPerLot = actualMarginBase > 0 ? actualMarginBase / defaultLots : calcBaseMarginPerLot;
+        const estFeePerLot = Number(m.est_rt_fee_usd || 0) > 0 ? Number(m.est_rt_fee_usd) / defaultLots : calcFeePerLot;
+        const reqMarginPerLot = baseMarginPerLot * 1.02 + estFeePerLot;
+        const baseMarginUsd = lots * baseMarginPerLot;
+        const reqMarginUsd = lots * reqMarginPerLot;
         return {
           isPreview: false,
           isFuture: false,
@@ -7369,16 +7431,22 @@
           expiryBucket: cfg.expiry_bucket || "",
           settlementTime: cfg.settlement_time || "",
           cv,
+          defaultLots,
           lots,
           scale: lots * cv,
           avgEntry,
           liveComb: Number(m.live_combined_px || 0),
           premiumUsd: lots * avgEntry * cv,
-          marginUsd: Number(m.total_margin_usd || m.total_entry_cost || 0),
-          totalCost: Number(m.total_margin_usd || m.total_entry_cost || 0),
+          marginUsd: baseMarginUsd,
+          baseMarginPerLot,
+          estFeePerLot,
+          reqMarginPerLot,
+          reqMarginUsd,
+          availBalance,
+          totalCost: baseMarginUsd,
           feeAdjustActive: !!(m.fee_adjust_active ?? cfg?.fee_adjust_pnl ?? false),
           shortOptMarginRoeActive: true,
-          estRtFeeUsd: Number(m.est_rt_fee_usd || 0),
+          estRtFeeUsd: Number(m.est_rt_fee_usd || 0) * lotRatio,
           spot,
           exitBasis: m.exit_px_basis || "EXIT",
           greeks: { available: !!(m.greeks?.available) },
@@ -7390,7 +7458,9 @@
       const callStrike = hasCall ? Number(cfg.call_strike || parseStrikeFromSymbol(cfg.call_symbol) || 0) : 0;
       const putStrike = hasPut ? Number(cfg.put_strike || parseStrikeFromSymbol(cfg.put_symbol) || 0) : 0;
       const cv = Number(cfg.contract_value || 0.001);
-      const lots = Math.max(1, totalLots);
+      const defaultLots = Math.max(1, totalLots);
+      const lots = resolveEffectiveLots(defaultLots);
+      const lotRatio = lots / defaultLots;
       const avgEntry = Number(m.avg_combined_entry || q.combined_entry_px || 0);
       const spot = Number(q.spot_price || state.opt.chain?.spot_price || (isFuture ? avgEntry : (callStrike || putStrike || 0)));
       const cg = q.call_greeks || {};
@@ -7417,6 +7487,28 @@
         ? true
         : !!g.available ||
           ((!hasCall || (cg.delta !== undefined && cg.delta !== null)) && (!hasPut || (pg.delta !== undefined && pg.delta !== null)));
+      const legCount = optLegCount(st);
+      const calcBaseMarginPerLot = isFuture
+        ? (avgEntry * cv) / lev
+        : cfg.side === "sell"
+        ? Math.max(avgEntry * cv, (legCount * spot * cv) / lev + avgEntry * cv)
+        : avgEntry * cv;
+      const actualMarginBase = Number(m.total_margin_usd || 0);
+      const baseMarginPerLot = actualMarginBase > 0 ? actualMarginBase / defaultLots : calcBaseMarginPerLot;
+      const futTaker = Number(cfg.taker_commission_rate || 0) > 0 ? Number(cfg.taker_commission_rate) : 0.0005;
+      const optTaker = Math.max(Number(cfg.taker_commission_rate || state.opt.chain?.contract_spec?.taker_commission_rate || 0), 0.00015) * 2;
+      let calcFeePerLot = 0;
+      if (isFuture && avgEntry > 0) {
+        calcFeePerLot = futTaker * 2 * avgEntry * cv * 1.18;
+      } else {
+        if (hasCall && callAvgEntry > 0) calcFeePerLot += Math.min(optTaker * spot * cv, 0.2 * callAvgEntry * cv) * 1.18;
+        if (hasPut && putAvgEntry > 0) calcFeePerLot += Math.min(optTaker * spot * cv, 0.2 * putAvgEntry * cv) * 1.18;
+      }
+      const estFeePerLot = Number(m.est_rt_fee_usd || 0) > 0 ? Number(m.est_rt_fee_usd) / defaultLots : calcFeePerLot;
+      const reqMarginPerLot = baseMarginPerLot * 1.02 + estFeePerLot;
+      const baseMarginUsd = lots * baseMarginPerLot;
+      const reqMarginUsd = lots * reqMarginPerLot;
+      const baseTotalCost = Number(m.total_entry_cost || (isFuture ? (defaultLots * avgEntry * cv) / lev : defaultLots * avgEntry * cv));
       return {
         isPreview: false,
         isFuture,
@@ -7437,16 +7529,22 @@
         callStrike,
         putStrike,
         cv,
+        defaultLots,
         lots,
         scale: lots * cv,
         avgEntry,
         liveComb: Number(m.live_combined_px || 0),
         premiumUsd: isFuture ? 0 : lots * avgEntry * cv,
-        marginUsd: Number(m.total_margin_usd || (isFuture ? (lots * avgEntry * cv) / lev : m.total_entry_cost || lots * avgEntry * cv)),
-        totalCost: Number(m.total_entry_cost || (isFuture ? (lots * avgEntry * cv) / lev : lots * avgEntry * cv)),
+        marginUsd: baseMarginUsd,
+        baseMarginPerLot,
+        estFeePerLot,
+        reqMarginPerLot,
+        reqMarginUsd,
+        availBalance,
+        totalCost: baseTotalCost * lotRatio,
         feeAdjustActive: !!(m.fee_adjust_active ?? cfg?.fee_adjust_pnl ?? false),
         shortOptMarginRoeActive: !!(m.short_option_margin_roe_active ?? (cfg?.side === "sell" && !isFuture && cfg?.short_option_margin_roe)),
-        estRtFeeUsd: Number(m.est_rt_fee_usd || 0),
+        estRtFeeUsd: Number(m.est_rt_fee_usd || 0) * lotRatio,
         spot,
         futureAvgEntry: isFuture ? avgEntry : 0,
         futureLiveExit: futLiveExit,
@@ -7477,8 +7575,13 @@
     const isFuture = optIsFuture(st);
     if (optIsMultiLeg(st) && legs.isMultiLeg && (legs.multiLegs || []).length >= 2) {
       const nTranches = Math.max(1, Math.min(10, Math.round(Number(document.getElementById("optMaxTranches")?.value || 3))));
-      const avail = Number(state.opt.availBalance || state.balanceSummary?.available_balance || 0);
-      const t1Lots = legs.costPerLot > 0 ? Math.max(1, Math.floor(((avail / nTranches) * 0.99) / legs.costPerLot)) : 1;
+      const defaultLots = legs.costPerLot > 0 ? Math.max(1, Math.floor(((availBalance / nTranches) * 0.99) / legs.costPerLot)) : 1;
+      const lots = resolveEffectiveLots(defaultLots);
+      const baseMarginPerLot = Number(legs.costPerLot || 0);
+      const estFeePerLot = Number(legs.estFeePerLot || 0);
+      const reqMarginPerLot = Number(legs.reqPerLot || (baseMarginPerLot * 1.02 + estFeePerLot));
+      const baseMarginUsd = lots * baseMarginPerLot;
+      const reqMarginUsd = lots * reqMarginPerLot;
       const mLegs = legs.multiLegs.map((l) => ({
         id: l.id,
         role: l.role,
@@ -7509,13 +7612,19 @@
         expiryBucket: state.opt.expiryBucket || "",
         settlementTime: state.opt.settlementTime || legs.spec?.settlement_time || "",
         cv: legs.cv,
-        lots: t1Lots,
-        scale: t1Lots * legs.cv,
+        defaultLots,
+        lots,
+        scale: lots * legs.cv,
         avgEntry: Number(legs.combEntry || 0),
         liveComb: Number(legs.combExit || legs.combEntry || 0),
-        premiumUsd: t1Lots * Number(legs.combEntry || 0) * legs.cv,
-        marginUsd: t1Lots * Number(legs.costPerLot || 0),
-        totalCost: t1Lots * Number(legs.costPerLot || 0),
+        premiumUsd: lots * Number(legs.combEntry || 0) * legs.cv,
+        marginUsd: baseMarginUsd,
+        baseMarginPerLot,
+        estFeePerLot,
+        reqMarginPerLot,
+        reqMarginUsd,
+        availBalance,
+        totalCost: baseMarginUsd,
         feeAdjustActive: false,
         shortOptMarginRoeActive: true,
         estRtFeeUsd: 0,
@@ -7528,14 +7637,23 @@
     const hasPut = optHasPut(st);
     const isSingleLeg = optIsSingleLeg(st);
     const nTranches = Math.max(1, Math.min(10, Math.round(Number(document.getElementById("optMaxTranches")?.value || 3))));
-    const avail = Number(state.opt.availBalance || state.balanceSummary?.available_balance || 0);
-    const t1Lots = legs.costPerLot > 0 ? Math.max(1, Math.floor(((avail / nTranches) * 0.99) / legs.costPerLot)) : 1;
+    const defaultLots = legs.costPerLot > 0 ? Math.max(1, Math.floor(((availBalance / nTranches) * 0.99) / legs.costPerLot)) : 1;
+    const lots = resolveEffectiveLots(defaultLots);
     const callStrike = hasCall ? Number(legs.call?.strike || parseStrikeFromSymbol(legs.call?.symbol) || 0) : 0;
     const putStrike = hasPut ? Number(legs.put?.strike || parseStrikeFromSymbol(legs.put?.symbol) || 0) : 0;
     const cg = hasCall ? (legs.call?.greeks || {}) : {};
     const pg = hasPut ? (legs.put?.greeks || {}) : {};
     const gAvail = isFuture ? true : (!hasCall || (cg.delta !== undefined && cg.delta !== null)) && (!hasPut || (pg.delta !== undefined && pg.delta !== null));
     const lev = isFuture || state.opt.side === "sell" ? Math.max(1, Number(legs.lev || state.opt.leverage || 100)) : 1;
+    const baseMarginPerLot = isFuture
+      ? (Number(legs.combEntry || 0) * legs.cv) / lev
+      : state.opt.side === "sell"
+      ? Number(legs.costPerLot || 0)
+      : Number(legs.combEntry || 0) * legs.cv;
+    const estFeePerLot = Number(legs.estFeePerLot || 0);
+    const reqMarginPerLot = Number(legs.reqPerLot || (baseMarginPerLot * 1.02 + estFeePerLot));
+    const baseMarginUsd = lots * baseMarginPerLot;
+    const reqMarginUsd = lots * reqMarginPerLot;
     return {
       isPreview: true,
       isFuture,
@@ -7556,25 +7674,22 @@
       callStrike,
       putStrike,
       cv: legs.cv,
-      lots: t1Lots,
-      scale: t1Lots * legs.cv,
+      defaultLots,
+      lots,
+      scale: lots * legs.cv,
       avgEntry: Number(legs.combEntry || 0),
       liveComb: Number(legs.combExit || legs.combEntry || 0),
-      premiumUsd: isFuture ? 0 : t1Lots * Number(legs.combEntry || 0) * legs.cv,
-      marginUsd: isFuture
-        ? (t1Lots * Number(legs.combEntry || 0) * legs.cv) / lev
-        : state.opt.side === "sell"
-        ? t1Lots * Number(legs.costPerLot || 0)
-        : t1Lots * Number(legs.combEntry || 0) * legs.cv,
+      premiumUsd: isFuture ? 0 : lots * Number(legs.combEntry || 0) * legs.cv,
+      marginUsd: baseMarginUsd,
+      baseMarginPerLot,
+      estFeePerLot,
+      reqMarginPerLot,
+      reqMarginUsd,
+      availBalance,
       totalCost: (() => {
-        const prem = t1Lots * Number(legs.combEntry || 0) * legs.cv;
-        const marg = isFuture
-          ? prem / lev
-          : state.opt.side === "sell"
-          ? t1Lots * Number(legs.costPerLot || 0)
-          : prem;
+        const prem = lots * Number(legs.combEntry || 0) * legs.cv;
         const useShortRoe = state.opt.side === "sell" && !isFuture && !!document.getElementById("optShortOptMarginRoe")?.checked;
-        return isFuture || useShortRoe ? marg : prem;
+        return isFuture || useShortRoe ? baseMarginUsd : prem;
       })(),
       feeAdjustActive: false,
       shortOptMarginRoeActive: state.opt.side === "sell" && !isFuture && !!document.getElementById("optShortOptMarginRoe")?.checked,
@@ -7619,14 +7734,69 @@
 
   function openOptionsAnalyticsModal(mode = "active") {
     state.opt.analyticsMode = mode === "preview" ? "preview" : "active";
+    state.opt.analyticsLotsMult = null;
     openModal("modalOptAnalytics");
     setOptionsAnalyticsTab(state.opt.analyticsTab || "pnl");
     renderOptionsAnalyticsModal();
   }
 
+  function syncOptionsAnalyticsSizingBar(model) {
+    const inp = document.getElementById("optAnLotsMult");
+    if (inp && document.activeElement !== inp) {
+      inp.value = String(model.lots);
+    }
+    const resetBtn = document.getElementById("btnOptAnLotsReset");
+    if (resetBtn) {
+      const defTag = model.isPreview ? "T1" : "LIVE";
+      resetBtn.textContent = `${defTag} (${model.defaultLots}x)`;
+      resetBtn.classList.toggle("active", model.lots === model.defaultLots && state.opt.analyticsLotsMult === null);
+    }
+    document.querySelectorAll("#optAnLotsPresets [data-an-lots]").forEach((btn) => {
+      const val = Number(btn.dataset.anLots);
+      btn.classList.toggle("active", model.lots === val && !(state.opt.analyticsLotsMult === null && model.lots === model.defaultLots));
+    });
+    const sumEl = document.getElementById("optAnLegsLotsSummary");
+    if (sumEl) {
+      const scaleStr = model.scale.toFixed(4).replace(/\.?0+$/, "");
+      if (model.isMultiLeg && Array.isArray(model.legs) && model.legs.length >= 2) {
+        const legCounts = model.legs.map((l) => `${l.side === "buy" ? "+" : "-"}${model.lots * l.qty_mult}`).join(" / ");
+        sumEl.textContent = `${model.legs.length} legs (${legCounts}) · ${scaleStr} ${model.underlying}`;
+      } else if (model.isSingleLeg) {
+        sumEl.textContent = `${model.lots} lot${model.lots === 1 ? "" : "s"} · ${scaleStr} ${model.underlying}`;
+      } else {
+        sumEl.textContent = `${model.lots} lot${model.lots === 1 ? "" : "s"}/leg · ${scaleStr} ${model.underlying}`;
+      }
+    }
+    const reqEl = document.getElementById("optAnReqMargin");
+    const metaEl = document.getElementById("optAnReqMarginMeta");
+    const fmtUsd = (v) => (Math.abs(v) < 1 && v !== 0 ? `$${v.toFixed(4)}` : `$${v.toFixed(2)}`);
+    const reqUsd = Number(model.reqMarginUsd || 0);
+    const baseUsd = Number(model.marginUsd || 0);
+    const bufUsd = Math.max(0, reqUsd - baseUsd);
+    const avail = Number(model.availBalance || 0);
+    if (reqEl) {
+      reqEl.textContent = reqUsd > 0 ? fmtUsd(reqUsd) : "--";
+      reqEl.className = `opt-kpi-val ${reqUsd > 0 && avail > 0 ? (reqUsd <= avail ? "green" : "red") : "amber"}`;
+    }
+    if (metaEl) {
+      if (reqUsd > 0) {
+        const statusHtml =
+          avail > 0
+            ? reqUsd <= avail
+              ? `<span class="ok">Avail $${avail.toFixed(2)} ✓</span>`
+              : `<span class="shortfall">Shortfall $${(reqUsd - avail).toFixed(2)}</span>`
+            : `<span>Avail --</span>`;
+        metaEl.innerHTML = `Base ${fmtUsd(baseUsd)} + Fee/Buf ${fmtUsd(bufUsd)} · ${statusHtml}`;
+      } else {
+        metaEl.textContent = "Waiting for live quote...";
+      }
+    }
+  }
+
   function renderOptionsAnalyticsModal() {
     const model = getOptionsAnalyticsModel();
     state.opt.analyticsModel = model;
+    syncOptionsAnalyticsSizingBar(model);
 
     const subEl = document.getElementById("optAnalyticsSubbar");
     const beLowEl = document.getElementById("optAnBeLow");
@@ -7705,7 +7875,7 @@
       const popPct = Math.max(0, Math.min(99.9, popVal * 100));
       const fmtS = (v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
       const legsStr = model.legs
-        .map((l) => `<span class="${l.side === "buy" ? "green" : "red"}"><strong>${l.side === "buy" ? "+" : "-"}${l.qty_mult}</strong> ${l.symbol}</span>`)
+        .map((l) => `<span class="${l.side === "buy" ? "green" : "red"}"><strong>${l.side === "buy" ? "+" : "-"}${lots * l.qty_mult}</strong> ${l.symbol}</span>`)
         .join(" ");
       if (subEl) {
         subEl.innerHTML =

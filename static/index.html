@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20270102a" />
+  <link rel="stylesheet" href="/styles.css?v=20270102b" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -934,7 +934,7 @@
       <div class="bb-panel opt-fs-card">
         <div class="panel-hdr">
           <div class="panel-hdr-left">
-            <span class="panel-title">1. CONTRACT SPECIFICATION, EXPIRY &amp; LEG SELECTION</span>
+            <span class="panel-title">1. STRATEGY BUILDER</span>
           </div>
           <div class="panel-hdr-right">
             <span class="opt-spot-pill">SPOT: <strong id="optSpotVal">--</strong></span>
@@ -2101,6 +2101,32 @@
       <div class="modal-body opt-analytics-body">
         <div class="opt-analytics-subbar" id="optAnalyticsSubbar">Loading strategy analytics...</div>
 
+        <!-- LOTS MULTIPLIER & REQUIRED MARGIN BAR -->
+        <div class="opt-an-sizing-bar" id="optAnSizingBar">
+          <div class="opt-an-lots-group">
+            <span class="opt-kpi-lbl">LOTS MULTIPLIER</span>
+            <div class="opt-an-stepper">
+              <button type="button" class="opt-an-step-btn" id="btnOptAnLotsMinus" title="Decrease lots multiplier">−</button>
+              <input type="number" id="optAnLotsMult" min="1" max="10000" step="1" value="1" aria-label="Lots Multiplier" />
+              <button type="button" class="opt-an-step-btn" id="btnOptAnLotsPlus" title="Increase lots multiplier">+</button>
+            </div>
+            <div class="opt-an-presets" id="optAnLotsPresets">
+              <button type="button" class="opt-an-preset-chip active" id="btnOptAnLotsReset" title="Reset to default lot count">T1</button>
+              <button type="button" class="opt-an-preset-chip" data-an-lots="1">1x</button>
+              <button type="button" class="opt-an-preset-chip" data-an-lots="5">5x</button>
+              <button type="button" class="opt-an-preset-chip" data-an-lots="10">10x</button>
+              <button type="button" class="opt-an-preset-chip" data-an-lots="25">25x</button>
+              <button type="button" class="opt-an-preset-chip" data-an-lots="50">50x</button>
+            </div>
+            <span class="opt-an-lots-summary" id="optAnLegsLotsSummary">--</span>
+          </div>
+          <div class="opt-an-margin-group">
+            <span class="opt-kpi-lbl">REQ. MARGIN (EST.)</span>
+            <strong class="opt-kpi-val amber" id="optAnReqMargin">--</strong>
+            <span class="opt-an-margin-meta" id="optAnReqMarginMeta">--</span>
+          </div>
+        </div>
+
         <!-- BREAKEVEN, PROBABILITY OF PROFIT & RISK SUMMARY STRIP -->
         <div class="opt-an-kpi-grid">
           <div class="opt-an-kpi">
@@ -2768,7 +2794,7 @@
     </div>
   </div>
 
-  <script src="/chart.js?v=20270102a"></script>
-  <script src="/app.js?v=20270102a"></script>
+  <script src="/chart.js?v=20270102b"></script>
+  <script src="/app.js?v=20270102b"></script>
 </body>
 </html>
