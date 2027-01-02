@@ -12,6 +12,7 @@ products + tickers (zero extra HTTP calls):
 from __future__ import annotations
 
 import datetime
+import math
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -19,6 +20,78 @@ IST_TZ = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 DELTA_TAKER_RATE = 0.0001
 DELTA_PREM_CAP = 0.035
 DELTA_GST = 1.18
+_DAILY_CANDLES_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+_DAILY_CANDLES_TTL_SEC = 300.0
+
+
+def _get_cached_daily_candles(delta_client: Any, underlying: str, limit: int = 180) -> List[Dict[str, Any]]:
+    sym = f"{str(underlying or 'BTC').upper()}USD"
+    now = time.time()
+    cached = _DAILY_CANDLES_CACHE.get(sym)
+    if cached and (now - cached[0]) < _DAILY_CANDLES_TTL_SEC and cached[1]:
+        return cached[1]
+    try:
+        candles, _err = delta_client.get_candles(symbol=sym, resolution="1d", limit=limit)
+    except Exception:
+        candles = []
+    if candles:
+        _DAILY_CANDLES_CACHE[sym] = (now, candles)
+        return candles
+    return cached[1] if cached else []
+
+
+def compute_sd_bands(
+    candles: Optional[List[Dict[str, Any]]],
+    spot: float,
+    dte_hours: float,
+    lookback_days: int = 14,
+) -> Optional[Dict[str, Any]]:
+    """Compute historical daily log-return Standard Deviation Upper/Lower bands scaled to expiry DTE."""
+    if not candles or spot <= 0.0:
+        return None
+    req_days = max(2, min(150, int(lookback_days or 14)))
+    ordered = sorted(
+        (c for c in candles if isinstance(c, dict) and _f(c.get("close")) > 0.0),
+        key=lambda c: int(_f(c.get("time"))),
+    )
+    closes = [_f(c.get("close")) for c in ordered]
+    if len(closes) < 3:
+        return None
+    window = closes[-(req_days + 1):] if len(closes) >= req_days + 1 else closes
+    rets = [math.log(window[i] / window[i - 1]) for i in range(1, len(window)) if window[i - 1] > 0.0 and window[i] > 0.0]
+    n = len(rets)
+    if n < 2:
+        return None
+    mean_r = sum(rets) / n
+    var = sum((r - mean_r) ** 2 for r in rets) / (n - 1)
+    daily_sd = math.sqrt(max(0.0, var))
+    annual_hv_pct = daily_sd * math.sqrt(365.0) * 100.0
+    dte_days = max(float(dte_hours or 0.0) / 24.0, 1.0 / 24.0)
+    expiry_sd = daily_sd * math.sqrt(dte_days)
+    levels: Dict[str, Dict[str, Any]] = {}
+    for k in (1, 2, 3):
+        move_pct = expiry_sd * k * 100.0
+        move_usd = spot * expiry_sd * k
+        levels[str(k)] = {
+            "mult": k,
+            "move_pct": round(move_pct, 2),
+            "move_usd": round(move_usd, 2),
+            "upper_band": round(spot + move_usd, 2),
+            "lower_band": round(max(0.0, spot - move_usd), 2),
+            "upper_pct": round(move_pct, 2),
+            "lower_pct": round(-move_pct, 2),
+        }
+    return {
+        "lookback_days": req_days,
+        "actual_days": n,
+        "dte_hours": round(float(dte_hours or 0.0), 2),
+        "dte_days": round(dte_days, 4),
+        "daily_sd_pct": round(daily_sd * 100.0, 3),
+        "expiry_sd_pct": round(expiry_sd * 100.0, 3),
+        "annual_hv_pct": round(annual_hv_pct, 2),
+        "spot_price": round(spot, 2),
+        "levels": levels,
+    }
 
 
 def _f(val: Any, default: float = 0.0) -> float:
@@ -259,6 +332,8 @@ def analyze_option_chain_payload(
     chain: Dict[str, Any],
     products: Optional[List[Dict[str, Any]]] = None,
     tickers: Optional[Dict[str, Dict[str, Any]]] = None,
+    daily_candles: Optional[List[Dict[str, Any]]] = None,
+    sd_days: int = 14,
 ) -> Dict[str, Any]:
     """Pure computation layer (unit-testable without network)."""
     underlying = str(chain.get("underlying") or "BTC").upper()
@@ -411,6 +486,14 @@ def analyze_option_chain_payload(
         or (r["put"] and r["put"]["mark_iv_pct"] is not None)
     ]
 
+    sel_exp = chain.get("selected_expiry") or {}
+    sd_bands = compute_sd_bands(
+        daily_candles,
+        spot=spot,
+        dte_hours=_f(sel_exp.get("dte_hours")),
+        lookback_days=sd_days,
+    ) if daily_candles else None
+
     now_ist = datetime.datetime.fromtimestamp(time.time(), tz=IST_TZ).strftime("%d %b %H:%M:%S IST")
     return {
         "success": True,
@@ -421,6 +504,7 @@ def analyze_option_chain_payload(
         "bucket_counts": chain.get("bucket_counts") or {},
         "selected_expiry": chain.get("selected_expiry"),
         "contract_spec": chain.get("contract_spec") or {},
+        "sd_bands": sd_bands,
         "summary": {
             "spot_price": round(spot, 2),
             "perp_mark": round(perp_mark, 2),
@@ -485,6 +569,7 @@ def build_options_dashboard(
     settlement_time: Optional[str] = None,
     force_refresh: bool = False,
     max_age: float = 0.9,
+    sd_days: int = 14,
 ) -> Dict[str, Any]:
     chain = delta_client.get_option_chain(
         underlying=underlying,
@@ -497,4 +582,11 @@ def build_options_dashboard(
         return {"success": False, "error": (chain or {}).get("error") or "Failed to load option chain"}
     products = delta_client.get_products()
     tickers = delta_client.get_tickers(force_refresh=False, max_age=max(max_age, 1.0))
-    return analyze_option_chain_payload(chain, products=products, tickers=tickers)
+    daily_candles = _get_cached_daily_candles(delta_client, underlying=underlying, limit=max(180, int(sd_days or 14) + 10))
+    return analyze_option_chain_payload(
+        chain,
+        products=products,
+        tickers=tickers,
+        daily_candles=daily_candles,
+        sd_days=sd_days,
+    )

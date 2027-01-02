@@ -11938,6 +11938,13 @@
   // =========================================================================
   // F9 // INSTITUTIONAL OPTIONS DATA & OPTION CHAIN DASHBOARD
   // =========================================================================
+  const _loadOcNumPref = (key, fallback, minV, maxV) => {
+    try {
+      const n = Number(localStorage.getItem(key));
+      if (isFinite(n) && n >= minV && n <= maxV) return Math.round(n);
+    } catch (_) {}
+    return fallback;
+  };
   const _ocState = {
     underlying: "BTC",
     expiryBucket: "0dte",
@@ -11953,6 +11960,10 @@
     lastHeaderMode: "",
     needsCenterScroll: true,
     openInfoKey: "",
+    sdDays: _loadOcNumPref("delta_oc_sd_days", 14, 2, 150),
+    sdMult: _loadOcNumPref("delta_oc_sd_mult", 1, 1, 3),
+    dailyCandlesCache: {}, // { [underlying]: { ts, candles, inflight } }
+    sdComputed: null,
     chartHover: { oi: null, smile: null, term: null },
     chartMeta: { oi: null, smile: null, term: null },
     data: null,
@@ -11992,6 +12003,31 @@
   }
 
   const OC_INFO_DOCS = {
+    sd_bands: {
+      title: "STANDARD DEVIATION BANDS (HISTORICAL HV)",
+      body: "Computed from sample standard deviation (σ) of historical daily log returns over the selected lookback days, scaled to expiry time via √(DTE hours ÷ 24), then multiplied by 1σ (68.3%), 2σ (95.4%), or 3σ (99.7%). Comparing Realized HV against ATM IV shows whether options are pricing rich or cheap.",
+      view: (d) => {
+        const sd = _ocState.sdComputed;
+        const iv = (d?.summary || {}).atm_iv_pct;
+        if (!sd || iv == null) return { bias: "SIDEWAYS", reason: "Select an expiry with daily candle history to compare HV vs IV." };
+        const diff = Number(iv) - Number(sd.annual_hv_pct);
+        if (diff >= 5) {
+          return { bias: "SIDEWAYS", reason: `ATM IV (${Number(iv).toFixed(1)}%) trades +${diff.toFixed(1)} pts above ${sd.actual_days}D HV (${sd.annual_hv_pct}%) — options are rich, favoring premium selling inside bands.` };
+        }
+        if (diff <= -5) {
+          return { bias: "BULLISH", reason: `ATM IV (${Number(iv).toFixed(1)}%) trades ${diff.toFixed(1)} pts below ${sd.actual_days}D HV (${sd.annual_hv_pct}%) — realized moves exceed implied, favoring breakout / long vol.` };
+        }
+        return { bias: "SIDEWAYS", reason: `ATM IV (${Number(iv).toFixed(1)}%) aligns closely with ${sd.actual_days}D realized HV (${sd.annual_hv_pct}%).` };
+      },
+      live: (d) => {
+        const sd = _ocState.sdComputed;
+        if (!sd) return "Loading historical daily candles...";
+        const k = _ocState.sdMult;
+        const lv = sd.levels?.[String(k)];
+        if (!lv) return "";
+        return `Live ${k}σ (${sd.actual_days}D): LB $${Number(lv.lower_band).toLocaleString()} (-${lv.move_pct}%) · UB $${Number(lv.upper_band).toLocaleString()} (+${lv.move_pct}%) · Daily σ ${sd.daily_sd_pct}% · HV ${sd.annual_hv_pct}%`;
+      },
+    },
     spot_basis: {
       title: "SPOT / BASIS / FUNDING",
       body: "Spot is the underlying index price used to settle options. Basis = Perpetual mark minus Spot; positive means futures trade at a premium (bullish demand). Funding is paid every 8h (+ means longs pay shorts).",
@@ -12340,7 +12376,47 @@
         e.currentTarget.textContent = _ocState.autoRefresh ? "AUTO 1s" : "AUTO OFF";
       });
       document.getElementById("btnOcRefresh")?.addEventListener("click", () => {
+        ensureOcDailyCandles(_ocState.underlying, true);
         loadChainDashboard(true);
+      });
+      const applyOcSdDays = (raw, persist = true) => {
+        const v = Math.max(2, Math.min(150, Math.round(Number(raw) || 14)));
+        _ocState.sdDays = v;
+        if (persist) {
+          try { localStorage.setItem("delta_oc_sd_days", String(v)); } catch (_) {}
+        }
+        if (_ocState.data) {
+          renderOcSdBands(_ocState.data);
+          renderChainTable(_ocState.data);
+          refreshOpenOcInfoLive();
+        }
+      };
+      document.getElementById("ocSdDaysPresets")?.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-oc-sdd]");
+        if (!b) return;
+        applyOcSdDays(Number(b.dataset.ocSdd), true);
+      });
+      document.getElementById("ocSdDaysInput")?.addEventListener("input", (e) => {
+        const n = Number(e.target.value);
+        if (isFinite(n) && n >= 2 && n <= 150) {
+          applyOcSdDays(n, true);
+        }
+      });
+      document.getElementById("ocSdDaysInput")?.addEventListener("change", (e) => {
+        applyOcSdDays(e.target.value, true);
+        e.target.value = String(_ocState.sdDays);
+      });
+      document.getElementById("ocSdMultGroup")?.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-oc-sdm]");
+        if (!b) return;
+        const m = Math.max(1, Math.min(3, Math.round(Number(b.dataset.ocSdm) || 1)));
+        _ocState.sdMult = m;
+        try { localStorage.setItem("delta_oc_sd_mult", String(m)); } catch (_) {}
+        if (_ocState.data) {
+          renderOcSdBands(_ocState.data);
+          renderChainTable(_ocState.data);
+          refreshOpenOcInfoLive();
+        }
       });
       document.getElementById("ocChainBody")?.addEventListener("click", (e) => {
         if (e.target.closest(".oc-info-btn")) return;
@@ -12457,12 +12533,171 @@
     }
   }
 
+  function computeOcSdBands(candles, spot, dteHours, lookbackDays) {
+    if (!Array.isArray(candles) || !candles.length || !(spot > 0)) return null;
+    const reqDays = Math.max(2, Math.min(150, Math.round(Number(lookbackDays) || 14)));
+    const closes = candles
+      .filter((c) => c && isFinite(Number(c.close)) && Number(c.close) > 0)
+      .sort((a, b) => Number(a.time || 0) - Number(b.time || 0))
+      .map((c) => Number(c.close));
+    if (closes.length < 3) return null;
+    const win = closes.length >= reqDays + 1 ? closes.slice(-(reqDays + 1)) : closes;
+    const rets = [];
+    for (let i = 1; i < win.length; i++) {
+      if (win[i - 1] > 0 && win[i] > 0) rets.push(Math.log(win[i] / win[i - 1]));
+    }
+    const n = rets.length;
+    if (n < 2) return null;
+    const mean = rets.reduce((a, b) => a + b, 0) / n;
+    const variance = rets.reduce((a, r) => a + (r - mean) * (r - mean), 0) / (n - 1);
+    const dailySd = Math.sqrt(Math.max(0, variance));
+    const annualHvPct = dailySd * Math.sqrt(365) * 100;
+    const dteDays = Math.max(Number(dteHours || 0) / 24, 1 / 24);
+    const expirySd = dailySd * Math.sqrt(dteDays);
+    const levels = {};
+    for (const k of [1, 2, 3]) {
+      const movePct = expirySd * k * 100;
+      const moveUsd = spot * expirySd * k;
+      levels[String(k)] = {
+        mult: k,
+        move_pct: Number(movePct.toFixed(2)),
+        move_usd: Number(moveUsd.toFixed(2)),
+        upper_band: Number((spot + moveUsd).toFixed(2)),
+        lower_band: Number(Math.max(0, spot - moveUsd).toFixed(2)),
+        upper_pct: Number(movePct.toFixed(2)),
+        lower_pct: Number((-movePct).toFixed(2)),
+      };
+    }
+    return {
+      lookback_days: reqDays,
+      actual_days: n,
+      dte_hours: Number(Number(dteHours || 0).toFixed(2)),
+      dte_days: Number(dteDays.toFixed(4)),
+      daily_sd_pct: Number((dailySd * 100).toFixed(3)),
+      expiry_sd_pct: Number((expirySd * 100).toFixed(3)),
+      annual_hv_pct: Number(annualHvPct.toFixed(2)),
+      spot_price: Number(spot.toFixed(2)),
+      levels,
+    };
+  }
+
+  async function ensureOcDailyCandles(underlying, force = false) {
+    const u = String(underlying || "BTC").toUpperCase();
+    const cached = _ocState.dailyCandlesCache[u];
+    const now = Date.now();
+    if (!force && cached) {
+      if (cached.inflight) return;
+      if (cached.candles?.length && (now - cached.ts) < 300000) return;
+    }
+    _ocState.dailyCandlesCache[u] = { ts: cached?.ts || 0, candles: cached?.candles || [], inflight: true };
+    try {
+      const qs = new URLSearchParams({
+        symbol: `${u}USD`,
+        resolution: "1d",
+        limit: "160",
+        bridge_mode: state.bridgeMode || "auto",
+      });
+      const res = await apiGet(`/api/candles?${qs.toString()}`);
+      const candles = Array.isArray(res?.candles) ? res.candles : [];
+      _ocState.dailyCandlesCache[u] = { ts: Date.now(), candles: candles.length ? candles : (cached?.candles || []), inflight: false };
+      if (state.activeView === "chain" && _ocState.underlying === u && _ocState.data) {
+        renderOcSdBands(_ocState.data);
+        renderChainTable(_ocState.data);
+        refreshOpenOcInfoLive();
+      }
+    } catch (_err) {
+      _ocState.dailyCandlesCache[u] = { ts: cached?.ts || 0, candles: cached?.candles || [], inflight: false };
+    }
+  }
+
+  function renderOcSdBands(data) {
+    const days = _ocState.sdDays;
+    const mult = _ocState.sdMult;
+    document.querySelectorAll("#ocSdDaysPresets [data-oc-sdd]").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.ocSdd) === days);
+    });
+    const daysInp = document.getElementById("ocSdDaysInput");
+    if (daysInp && document.activeElement !== daysInp) {
+      daysInp.value = String(days);
+    }
+    document.querySelectorAll("#ocSdMultGroup [data-oc-sdm]").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.ocSdm) === mult);
+    });
+
+    const lblL = document.getElementById("ocSdLowerLbl");
+    const valL = document.getElementById("ocSdLowerVal");
+    const pctL = document.getElementById("ocSdLowerPct");
+    const lblU = document.getElementById("ocSdUpperLbl");
+    const valU = document.getElementById("ocSdUpperVal");
+    const pctU = document.getElementById("ocSdUpperPct");
+    const metaEl = document.getElementById("ocSdMeta");
+    if (lblL) lblL.textContent = `LOWER (-${mult}σ)`;
+    if (lblU) lblU.textContent = `UPPER (+${mult}σ)`;
+
+    const s = data?.summary || {};
+    const spot = Number(s.spot_price || 0);
+    const dteHours = Number((data?.selected_expiry || {}).dte_hours || 0);
+    const u = String(data?.underlying || _ocState.underlying || "BTC").toUpperCase();
+
+    let sd = null;
+    if (
+      data?.sd_bands &&
+      Number(data.sd_bands.lookback_days) === days &&
+      Math.abs(Number(data.sd_bands.spot_price || 0) - spot) <= Math.max(1, spot * 0.002)
+    ) {
+      sd = data.sd_bands;
+    } else {
+      const cache = _ocState.dailyCandlesCache[u];
+      if (cache?.candles?.length) {
+        sd = computeOcSdBands(cache.candles, spot, dteHours, days);
+      } else {
+        ensureOcDailyCandles(u, false);
+      }
+    }
+    _ocState.sdComputed = sd;
+
+    const fmtBandPx = (v) => {
+      const n = Number(v || 0);
+      return n >= 1000
+        ? `$${n.toLocaleString("en-US", { maximumFractionDigits: 1 })}`
+        : `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    };
+    const fmtMoveUsd = (v) => {
+      const n = Number(v || 0);
+      return n >= 100
+        ? `$${n.toLocaleString("en-US", { maximumFractionDigits: 0 })}`
+        : `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    };
+
+    const lv = sd?.levels?.[String(mult)];
+    if (!sd || !lv) {
+      if (valL) valL.textContent = "--";
+      if (pctL) pctL.textContent = "--";
+      if (valU) valU.textContent = "--";
+      if (pctU) pctU.textContent = "--";
+      if (metaEl) metaEl.textContent = `Loading ${u}USD daily history (${days}D)...`;
+      return;
+    }
+
+    if (valL) valL.textContent = fmtBandPx(lv.lower_band);
+    if (pctL) pctL.textContent = `-${Number(lv.move_pct).toFixed(2)}% (-${fmtMoveUsd(lv.move_usd)})`;
+    if (valU) valU.textContent = fmtBandPx(lv.upper_band);
+    if (pctU) pctU.textContent = `+${Number(lv.move_pct).toFixed(2)}% (+${fmtMoveUsd(lv.move_usd)})`;
+    if (metaEl) {
+      const dteTxt = dteHours >= 48 ? `${(dteHours / 24).toFixed(1)}d` : `${dteHours.toFixed(1)}h`;
+      const ivTag = s.atm_iv_pct != null ? ` · IV ${Number(s.atm_iv_pct).toFixed(1)}%` : "";
+      metaEl.textContent = `Daily σ ${Number(sd.daily_sd_pct).toFixed(2)}% (${sd.actual_days}d) · Exp σ ${Number(sd.expiry_sd_pct).toFixed(2)}% (${dteTxt}) · HV ${Number(sd.annual_hv_pct).toFixed(1)}%${ivTag}`;
+    }
+  }
+
   async function loadChainDashboard(force = false) {
     if (_ocState.inFlight && !force) return;
     _ocState.inFlight = true;
+    ensureOcDailyCandles(_ocState.underlying, false);
     const qs = new URLSearchParams({
       underlying: _ocState.underlying,
       force: force ? "1" : "0",
+      sd_days: String(_ocState.sdDays),
     });
     if (_ocState.settlementTime) {
       qs.set("settlement_time", _ocState.settlementTime);
@@ -12552,6 +12787,7 @@
     gxEl.className = "oc-kpi-v " + (s.net_gex_usd >= 0 ? "green" : "red");
     document.getElementById("ocKpiGexRegime").textContent = s.gamma_regime || "--";
 
+    renderOcSdBands(data);
     renderChainTable(data);
     renderOcInspector(data);
     refreshOpenOcInfoLive();
@@ -12692,15 +12928,33 @@
 
     const totalCols = cCols.length + pCols.length + 1;
     let spotInserted = false;
+    const sdMult = _ocState.sdMult;
+    const sdLv = _ocState.sdComputed?.levels?.[String(sdMult)] || null;
+    let ubStrike = null;
+    let lbStrike = null;
+    if (sdLv && allRows.length) {
+      ubStrike = allRows.reduce((best, r) => (Math.abs(r.strike - sdLv.upper_band) < Math.abs(best.strike - sdLv.upper_band) ? r : best), allRows[0]).strike;
+      lbStrike = allRows.reduce((best, r) => (Math.abs(r.strike - sdLv.lower_band) < Math.abs(best.strike - sdLv.lower_band) ? r : best), allRows[0]).strike;
+    }
     const htmlParts = [];
     for (const r of rows) {
       if (!spotInserted && spot > 0 && r.strike > spot) {
         spotInserted = true;
         htmlParts.push(`<tr class="oc-spot-divider" title="Live underlying index spot crossover"><td colspan="${totalCols}">── LIVE SPOT: $${spot.toLocaleString("en-US", { maximumFractionDigits: 1 })} ──</td></tr>`);
       }
-      const tagsHtml = (r.tags || []).map((t) => `<span class="oc-strike-tag ${t.toLowerCase()}">${t}</span>`).join("");
+      const rowTags = [...(r.tags || [])];
+      let sdTagsHtml = "";
+      if (ubStrike !== null && Math.abs(r.strike - ubStrike) < 1e-6) {
+        rowTags.push(`${sdMult}σ UB`);
+        sdTagsHtml += `<span class="oc-strike-tag ub">${sdMult}σ UB</span>`;
+      }
+      if (lbStrike !== null && Math.abs(r.strike - lbStrike) < 1e-6) {
+        rowTags.push(`${sdMult}σ LB`);
+        sdTagsHtml += `<span class="oc-strike-tag lb">${sdMult}σ LB</span>`;
+      }
+      const tagsHtml = (r.tags || []).map((t) => `<span class="oc-strike-tag ${t.toLowerCase()}">${t}</span>`).join("") + sdTagsHtml;
       const combM = ((r.call ? Number(r.call.mark || 0) : 0) + (r.put ? Number(r.put.mark || 0) : 0));
-      const strikeTt = `Strike $${Number(r.strike).toLocaleString()} (${r.distance_pct >= 0 ? "+" : ""}${r.distance_pct}% vs spot) · Comb Mark: $${combM.toFixed(1)}${(r.tags || []).length ? " · Tags: " + r.tags.join(", ") : ""}`;
+      const strikeTt = `Strike $${Number(r.strike).toLocaleString()} (${r.distance_pct >= 0 ? "+" : ""}${r.distance_pct}% vs spot) · Comb Mark: $${combM.toFixed(1)}${rowTags.length ? " · Tags: " + rowTags.join(", ") : ""}`;
       htmlParts.push(`
         <tr class="${r.is_atm ? "oc-atm-row" : ""}">
           ${cCols.map((c) => fmtCell(r.call, c.k, "call", r.strike)).join("")}

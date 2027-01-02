@@ -1988,6 +1988,10 @@ class TerminalHandler(BaseHTTPRequestHandler):
             expiry_bucket = (qs.get("expiry_bucket") or [""])[0].strip().lower() or None
             settlement_time = (qs.get("settlement_time") or [""])[0].strip() or None
             force_flag = (qs.get("force") or ["0"])[0].strip().lower() in ("1", "true", "yes")
+            try:
+                sd_days = max(2, min(150, int((qs.get("sd_days") or ["14"])[0])))
+            except (TypeError, ValueError):
+                sd_days = 14
             self._send_json(
                 build_options_dashboard(
                     STATE.delta,
@@ -1996,6 +2000,7 @@ class TerminalHandler(BaseHTTPRequestHandler):
                     settlement_time=settlement_time,
                     force_refresh=force_flag,
                     max_age=0.9,
+                    sd_days=sd_days,
                 )
             )
             return

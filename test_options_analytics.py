@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from options_analytics import analyze_option_chain_payload, compute_max_pain
+from options_analytics import analyze_option_chain_payload, compute_max_pain, compute_sd_bands
 
 
 def _leg(sym: str, k: float, bid: float, ask: float, mark: float, oi: float, vol: float, iv: float, delta: float, gamma: float, theta: float, vega: float):
@@ -113,7 +113,40 @@ def run_tests() -> None:
 
     mp, _ = compute_max_pain([])
     assert mp is None
-    print("OPTIONS_ANALYTICS_TESTS_PASS (max pain, PCR, walls, 25D skew/fly, GEX, term structure, intrinsic/extrinsic, spread%)")
+
+    # SD Bands verification (daily log-return sample SD scaled by sqrt(DTE_hours/24))
+    import math
+    synthetic_closes = [100.0 * math.exp(0.02 if i % 2 == 0 else -0.02) for i in range(15)]
+    daily_candles = [
+        {"time": 1700000000 + i * 86400, "close": px}
+        for i, px in enumerate(synthetic_closes)
+    ]
+    sd14 = compute_sd_bands(daily_candles, spot=50000.0, dte_hours=24.0, lookback_days=14)
+    assert sd14 is not None and sd14["actual_days"] == 14
+    assert sd14["dte_days"] == 1.0
+    # Log returns alternate between -0.04 and +0.04 -> sample SD > 0.04
+    rets_14 = [math.log(synthetic_closes[i] / synthetic_closes[i - 1]) for i in range(1, 15)]
+    mean_14 = sum(rets_14) / len(rets_14)
+    exp_sd = math.sqrt(sum((r - mean_14) ** 2 for r in rets_14) / (len(rets_14) - 1))
+    assert abs(sd14["daily_sd_pct"] - round(exp_sd * 100.0, 3)) < 1e-3
+    # Linear scaling for 1σ, 2σ, 3σ
+    l1, l2, l3 = sd14["levels"]["1"], sd14["levels"]["2"], sd14["levels"]["3"]
+    assert abs(l2["move_usd"] - 2 * l1["move_usd"]) < 0.05
+    assert abs(l3["move_usd"] - 3 * l1["move_usd"]) < 0.05
+    assert abs((l1["upper_band"] - 50000.0) - l1["move_usd"]) < 0.05
+    assert abs((50000.0 - l1["lower_band"]) - l1["move_usd"]) < 0.05
+    # sqrt(DTE) scaling: 96h (4 days) should be exactly 2x 24h (1 day)
+    sd_4d = compute_sd_bands(daily_candles, spot=50000.0, dte_hours=96.0, lookback_days=14)
+    assert abs(sd_4d["expiry_sd_pct"] - 2.0 * sd14["expiry_sd_pct"]) < 0.01
+    # 10-day lookback uses last 10 returns
+    sd10 = compute_sd_bands(daily_candles, spot=50000.0, dte_hours=24.0, lookback_days=10)
+    assert sd10["actual_days"] == 10
+    # Embedded inside analyze_option_chain_payload
+    dash_sd = analyze_option_chain_payload(chain, products=products, tickers=tickers, daily_candles=daily_candles, sd_days=10)
+    assert dash_sd["sd_bands"] is not None and dash_sd["sd_bands"]["actual_days"] == 10
+    assert compute_sd_bands(daily_candles[:2], spot=50000.0, dte_hours=24.0, lookback_days=14) is None
+
+    print("OPTIONS_ANALYTICS_TESTS_PASS (max pain, PCR, walls, 25D skew/fly, GEX, term structure, intrinsic/extrinsic, spread%, SD bands)")
 
 
 if __name__ == "__main__":

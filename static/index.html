@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=20270102c" />
+  <link rel="stylesheet" href="/styles.css?v=20270102d" />
 </head>
 <body>
   <!-- TOP BLOOMBERG COMMAND & TICKER BAR -->
@@ -1573,6 +1573,45 @@
       <div class="oc-kpi" title="Estimated net dealer Gamma Exposure per 1% spot move (pinning vs breakout regime)"><div class="oc-kpi-top"><span class="oc-kpi-k">NET GEX (1% MOVE)</span><button type="button" class="oc-info-btn" data-oc-info="net_gex" title="Click for explanation">i</button></div><strong class="oc-kpi-v" id="ocKpiGex">--</strong><span class="oc-kpi-s" id="ocKpiGexRegime">--</span></div>
     </div>
 
+    <!-- ROW 2B: HISTORICAL DAILY STANDARD DEVIATION BANDS -->
+    <div class="oc-sd-bar" id="ocSdBar">
+      <div class="oc-sd-controls">
+        <span class="oc-sd-title">SD BANDS <button type="button" class="oc-info-btn" data-oc-info="sd_bands" title="Click for SD Bands formula &amp; vol view">i</button></span>
+        <div class="oc-sd-group">
+          <span class="oc-sd-glbl">DAYS</span>
+          <div class="oc-pill-group" id="ocSdDaysPresets" role="group" aria-label="Historical daily lookback days">
+            <button type="button" class="oc-pill" data-oc-sdd="7">7D</button>
+            <button type="button" class="oc-pill" data-oc-sdd="10">10D</button>
+            <button type="button" class="oc-pill active" data-oc-sdd="14">14D</button>
+            <button type="button" class="oc-pill" data-oc-sdd="20">20D</button>
+            <button type="button" class="oc-pill" data-oc-sdd="30">30D</button>
+          </div>
+          <input type="number" class="oc-sd-days-inp" id="ocSdDaysInput" min="2" max="150" step="1" value="14" title="Custom historical daily data points (2–150 days)" aria-label="SD lookback days" />
+        </div>
+        <div class="oc-sd-group">
+          <span class="oc-sd-glbl">SIGMA</span>
+          <div class="oc-pill-group" id="ocSdMultGroup" role="group" aria-label="Standard deviation multiplier">
+            <button type="button" class="oc-pill active" data-oc-sdm="1">1σ</button>
+            <button type="button" class="oc-pill" data-oc-sdm="2">2σ</button>
+            <button type="button" class="oc-pill" data-oc-sdm="3">3σ</button>
+          </div>
+        </div>
+      </div>
+      <div class="oc-sd-readouts">
+        <div class="oc-sd-band lower" title="Historical SD Lower Band for selected scrip &amp; expiry">
+          <span class="oc-sd-lbl" id="ocSdLowerLbl">LOWER (-1σ)</span>
+          <strong class="oc-sd-val lower" id="ocSdLowerVal">--</strong>
+          <span class="oc-sd-pct lower" id="ocSdLowerPct">--</span>
+        </div>
+        <div class="oc-sd-band upper" title="Historical SD Upper Band for selected scrip &amp; expiry">
+          <span class="oc-sd-lbl" id="ocSdUpperLbl">UPPER (+1σ)</span>
+          <strong class="oc-sd-val upper" id="ocSdUpperVal">--</strong>
+          <span class="oc-sd-pct upper" id="ocSdUpperPct">--</span>
+        </div>
+        <span class="oc-sd-meta" id="ocSdMeta">Daily σ: -- · Exp σ: -- · HV: --</span>
+      </div>
+    </div>
+
     <!-- ROW 3: COLLAPSIBLE 3-CHART ANALYTICS DECK -->
     <div class="oc-charts-deck" id="ocChartsDeck">
       <div class="oc-chart-card">
@@ -2794,7 +2833,7 @@
     </div>
   </div>
 
-  <script src="/chart.js?v=20270102c"></script>
-  <script src="/app.js?v=20270102c"></script>
+  <script src="/chart.js?v=20270102d"></script>
+  <script src="/app.js?v=20270102d"></script>
 </body>
 </html>
